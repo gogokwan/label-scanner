@@ -33,6 +33,10 @@
   .cam .idle { position: absolute; inset: 0; display: grid; place-items: center; color: #d1d5db; font-size: 15px; text-align: center; padding: 20px; }
   .cam .guide { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: rgba(239,68,68,.8); box-shadow: 0 0 8px rgba(239,68,68,.9); display: none; }
   .cam.on .guide { display: block; }
+  .cam .qrbox { position: absolute; left: 50%; top: 50%; width: 62%; aspect-ratio: 1; transform: translate(-50%, -50%);
+    border: 3px solid #facc15; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); display: none; }
+  .cam.on.qr .qrbox { display: block; }
+  .cam.on.qr .guide { display: none; }
   .cam .flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .15s; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   button { font: inherit; }
@@ -80,7 +84,7 @@
 </head>
 <body>
 <header>
-  <h1>入貨掃描</h1>
+  <h1>入貨掃描 <small id="verTag" style="font-size:11px;opacity:.6;font-weight:400"></small></h1>
   <button class="chip" id="batchChip" aria-label="批次">第1批</button>
   <button class="chip" id="settingsBtn" aria-label="設定">⚙︎</button>
 </header>
@@ -90,11 +94,14 @@
     <div class="cam" id="cam">
       <video id="video" playsinline muted></video>
       <div class="guide"></div>
+      <div class="qrbox"></div>
       <div class="idle" id="camIdle">按「開始掃描」開啟相機<br>把標籤條碼放在畫面中間</div>
       <div class="flash" id="flash"></div>
     </div>
     <div class="row" style="margin-top:10px">
       <button class="btn primary" id="scanBtn">開始掃描</button>
+      <button class="btn" id="ocrBtn" hidden>🔤 讀文字</button>
+      <button class="btn small" id="zoomBtn" hidden>🔍 1x</button>
       <button class="btn small" id="torchBtn" hidden>🔦 電筒</button>
     </div>
   </section>
@@ -160,6 +167,25 @@
   </form>
 </dialog>
 
+<!-- T6：Customer Ref -->
+<dialog id="refDlg">
+  <form method="dialog">
+    <h3 id="refTitle">確認 Customer Ref</h3>
+    <label for="refCode">單號（Bar Code）</label>
+    <input id="refCode" autocomplete="off" spellcheck="false">
+    <label for="refInput">Customer Ref</label>
+    <input id="refInput" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="例如：768202609080008">
+    <div class="detect" id="refStatus"></div>
+    <div class="row">
+      <button class="btn small" id="refOcrBtn" value="ocr">📷 重新讀取</button>
+    </div>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn primary" value="save">記錄</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 匯出 -->
 <dialog id="exportDlg">
   <form method="dialog">
@@ -194,6 +220,7 @@
 <script src="rules.js"></script>
 <script src="vendor/zxing-reader.js"></script>
 <script src="vendor/exceljs.min.js" defer></script>
+<script src="vendor/tesseract.min.js" defer></script>
 <script src="app.js"></script>
 </body>
 </html>

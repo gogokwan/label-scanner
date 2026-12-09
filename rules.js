@@ -22,6 +22,7 @@
       // 第二張標籤：單號 + 件數，例如 WKY611015239-001（第 1 件）
       // priority：同一個畫面有多個條碼時優先記錄這個，並暫時忽略同一件貨上的其他物流標籤
       priority: 10,
+      pieces: true,   // 記錄時分開：單號 WKY611009663 + 件號 003
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^[A-Z]{3}\d{9}-\d{3}$/);
         return m ? m[0] : null;
@@ -123,7 +124,14 @@
 
     for (var i = 0; i < RULES.length; i++) {
       var code = RULES[i].extract(text);
-      if (code) return { ok: true, company: RULES[i].company, code: code, needsRef: !!RULES[i].needsRef, priority: RULES[i].priority || 0 };
+      if (code) {
+        var out = { ok: true, company: RULES[i].company, code: code, main: code, piece: '', needsRef: !!RULES[i].needsRef, priority: RULES[i].priority || 0 };
+        if (RULES[i].pieces) {
+          var pm = code.match(/^(.*)-(\d+)$/);
+          if (pm) { out.main = pm[1]; out.piece = pm[2]; }
+        }
+        return out;
+      }
     }
     for (var j = 0; j < WRONG_BARCODE_HINTS.length; j++) {
       if (WRONG_BARCODE_HINTS[j].test.test(text) || WRONG_BARCODE_HINTS[j].test.test(flat(text))) {

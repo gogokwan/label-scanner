@@ -25,7 +25,7 @@
   function persist() { return save(KEY_RECORDS, records); }
   function codeIndex() {
     var m = new Map();
-    records.forEach(function (r, i) { if (r.status === '正常') m.set(r.code, i); });
+    records.forEach(function (r, i) { if (r.status === '正常') m.set(r.key || r.code, i); });
     return m;
   }
   var codes = codeIndex();
@@ -76,17 +76,17 @@
   }
 
   // ---------- 記錄 ----------
-  function addRecord(company, code, status, note, ref) {
+  function addRecord(company, code, status, note, ref, piece, key) {
     var now = new Date();
     var rec = {
       id: now.getTime() + '-' + Math.random().toString(36).slice(2, 7),
       ts: now.toISOString(), date: fmtDate(now), time: fmtTime(now),
       batch: settings.batch, operator: settings.operator,
-      company: company, code: code, ref: ref || '', status: status, note: note || ''
+      company: company, code: code, piece: piece || '', key: key || code, ref: ref || '', status: status, note: note || ''
     };
     records.push(rec);
     if (!persist()) { records.pop(); return null; }
-    if (status === '正常') codes.set(code, records.length - 1);
+    if (status === '正常') codes.set(rec.key, records.length - 1);
     render();
     return rec;
   }
@@ -123,13 +123,15 @@
         openRefDialog(r.company, r.code, '', scanning);
         return true;
       }
-      addRecord(r.company, r.code, '正常', '');
+      addRecord(r.company, r.main, '正常', '', '', r.piece, r.code);
       beep('ok');
-      showResult('ok', '✓ ' + r.company, r.code);
+      showResult('ok', '✓ ' + r.company + (r.piece ? '　第 ' + parseInt(r.piece, 10) + ' 件' : ''), r.main);
       return true;
     }
 
     // 錯誤的條碼或未知格式：不自動記錄
+    // 剛成功掃描（標籤仍在鏡頭前）：同一張標籤上的其他條碼不提示，避免蓋住綠色結果
+    if (source === 'camera' && now - lastOkAt < 3000) return false;
     var key = r.reason + '|' + raw;
     if (source === 'camera' && key === lastMsgKey && now - lastMsgAt < 3000) return false;
     lastMsgKey = key; lastMsgAt = now;
@@ -149,7 +151,6 @@
       var wasOn = now < tgeModeUntil;
       tgeModeUntil = now + 8000;
       $('cam').classList.add('qr');
-      if (!wasOn) beep('warn');
       showResult('warn', 'Team Global：請把 QR code 移到方框內，靠近一點', '正在讀取 QR code…',
         '<button class="btn small" id="tgeManualBtn">讀不到？手動輸入 Connote</button>');
       $('tgeManualBtn').onclick = function () { openManual(TGE_PREFIX); };
@@ -185,7 +186,7 @@
       shown++;
       html += '<div class="item' + (r.status !== '正常' ? ' abn' : '') + '">' +
         '<div class="no">' + (batchRecs.indexOf(r) + 1) + '</div>' +
-        '<div><div class="code">' + esc(r.code) + '</div>' +
+        '<div><div class="code">' + esc(r.code) + (r.piece ? ' <small>件 ' + esc(r.piece) + '</small>' : '') + '</div>' +
         '<div class="meta">' + esc(r.company) + (r.ref ? ' · Ref ' + esc(r.ref) : '') + ' · ' + esc(r.time) + (r.status !== '正常' ? ' · ' + esc(r.status) : '') + '</div></div>' +
         '<button class="del" data-id="' + esc(r.id) + '" aria-label="刪除">×</button></div>';
     }
@@ -319,6 +320,7 @@
       { header: '時間', key: 'time', width: 10 },
       { header: '物流公司', key: 'company', width: 20 },
       { header: '單號', key: 'code', width: 28 },
+      { header: '件號', key: 'piece', width: 7 },
       { header: 'Customer Ref', key: 'ref', width: 20 },
       { header: '狀態', key: 'status', width: 8 },
       { header: '批次', key: 'batch', width: 12 },
@@ -331,23 +333,25 @@
       ws.columns = cols;
       ws.getColumn('code').numFmt = '@';
       ws.getColumn('ref').numFmt = '@';
+      ws.getColumn('piece').numFmt = '@';
       var hr = ws.getRow(1);
       hr.font = { bold: true, color: { argb: 'FFFFFFFF' } }; hr.height = 22;
       hr.eachCell(function (c) { c.fill = headerFill; c.alignment = { vertical: 'middle' }; });
       data.forEach(function (r, i) {
         var row = ws.addRow({
-          no: i + 1, date: r.date, time: r.time, company: r.company, code: String(r.code), ref: r.ref ? String(r.ref) : '',
+          no: i + 1, date: r.date, time: r.time, company: r.company, code: String(r.code), piece: r.piece ? String(r.piece) : '', ref: r.ref ? String(r.ref) : '',
           status: r.status, batch: r.batch, operator: r.operator, note: r.note
         });
         row.getCell('code').value = String(r.code);
         row.getCell('ref').value = r.ref ? String(r.ref) : '';
+        row.getCell('piece').value = r.piece ? String(r.piece) : '';
         row.eachCell({ includeEmpty: true }, function (c) {
           c.border = border;
           if (r.status !== '正常') c.fill = badFill;
         });
       });
       if (!data.length && emptyText) ws.addRow({ no: '', company: emptyText });
-      if (data.length) ws.autoFilter = { from: 'A1', to: 'J' + (data.length + 1) };
+      if (data.length) ws.autoFilter = { from: 'A1', to: 'K' + (data.length + 1) };
       return ws;
     }
 
@@ -503,11 +507,15 @@
   // 一般模式：全部格式（快）與高解像度 QR 交替；Team Global 模式：只讀 QR，多種處理方法
   var QR_ONLY = { formats: ['QRCode'], tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 2, textMode: 'HRI' };
   function opts(base, extra) { var o = {}; for (var k in base) o[k] = base[k]; for (var j in extra) o[j] = extra[j]; return o; }
+  var LINEAR = opts(READ_OPTS, { formats: ['Code128', 'Code39', 'ITF', 'EAN13'] });
+  var MATRIX = opts(READ_OPTS, { formats: ['QRCode', 'DataMatrix', 'PDF417'] });
+  // 全部用原始解像度（長而密的條碼如 FBA、WKY 縮細後會讀不到）；中間裁切 = 等於放大
   var PASSES_NORMAL = [
-    { maxW: 1280, crop: 1, o: READ_OPTS },
-    { maxW: 2560, crop: 1, o: QR_ONLY },
-    { maxW: 1280, crop: 1, o: READ_OPTS },
-    { maxW: 2560, crop: 0.65, o: opts(QR_ONLY, { binarizer: 'GlobalHistogram' }) }
+    { maxW: 2560, crop: 1, o: LINEAR },
+    { maxW: 2560, crop: 1, o: MATRIX },
+    { maxW: 2560, crop: 0.65, o: READ_OPTS },
+    { maxW: 2560, crop: 0.5, o: LINEAR },
+    { maxW: 2560, crop: 1, o: opts(QR_ONLY, { binarizer: 'GlobalHistogram' }) }
   ];
   var PASSES_TGE = [
     { maxW: 2560, crop: 1, o: QR_ONLY },
@@ -537,6 +545,7 @@
         var list = tge ? PASSES_TGE : PASSES_NORMAL;
         var pass = list[passNo++ % list.length];
         var results = await ZXingWASM.readBarcodes(grab(v, pass.maxW, pass.crop), pass.o);
+        if (window.DEBUG_SCAN) console.log('pass', list.indexOf(pass), canvas.width + 'x' + canvas.height, (results || []).map(function (r) { return r.format + ':' + r.text.slice(0, 30); }).join(' | '));
         if (results && results.length) {
           // 一張標籤可能有多個條碼：優先處理符合規則的那個
           var texts = results.filter(function (r) { return r.isValid !== false && r.text; }).map(function (r) { return r.text; });
@@ -681,10 +690,21 @@
   $('refOcrBtn').onclick = function (e) { e.preventDefault(); refOcr(); };
 
   // ---------- 啟動 ----------
+  var APP_VERSION = 'v6';
+  $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-    navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });
+    navigator.serviceWorker.register('sw.js').then(function (reg) { reg.update().catch(function () {}); })
+      .catch(function (e) { console.warn('SW', e); });
+    // 新版本生效時自動重新載入一次（掃描中就等停止後）
+    var hadController = !!navigator.serviceWorker.controller, reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      if (!scanning && !records.length) location.reload();
+      else toast('App 已更新，下次開啟時生效');
+    });
   }
   // 預先載入掃描元件，離線時也能用
   setTimeout(function () { prepareReader().catch(function () {}); }, 500);
