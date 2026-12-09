@@ -18,10 +18,37 @@
   // 正確的標籤（會被記錄）
   var RULES = [
     {
+      company: '澳洲海運大貨',
+      // 第二張標籤：單號 + 件數，例如 WKY611015239-001（第 1 件）
+      // priority：同一個畫面有多個條碼時優先記錄這個，並暫時忽略同一件貨上的其他物流標籤
+      priority: 10,
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^[A-Z]{3}\d{9}-\d{3}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
       company: '澳洲海派小貨',
       // 需要第二個條碼，例如 TH3193357AU-1
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^TH\d{6,9}AU-\d{1,3}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: 'T6',
+      // 下方 Bar Code，例如 768202609020017-04；另外需要輸入 Customer Ref
+      needsRef: true,
+      extract: function (raw) {
+        var m = String(raw).trim().replace(/\s+/g, '').match(/^\d{15}-\d{2}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: 'Amazon FBA',
+      // 例如 FBA15GMH6XGPU000001（貨件編號 + U + 箱號，每箱不同）
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^FBA[A-Z0-9]{6,12}U\d{4,6}$/);
         return m ? m[0] : null;
       }
     },
@@ -80,6 +107,9 @@
     { test: /^\(?00\)?\d{18}$/, hint: 'Team Global Express：這是箱碼，請掃 QR code' },
     { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
+    { test: /^[A-Z]{3}\d{9}$/i, hint: '澳洲海運大貨：請掃有「-001」件數的條碼（左邊第二張標籤）' },
+    { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 WKY…-001 件數條碼' },
+    { test: /^RICH[A-Z0-9]+-\d+$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /\|/, hint: '這是地址二維碼，請掃長條碼' }
   ];
 
@@ -93,7 +123,7 @@
 
     for (var i = 0; i < RULES.length; i++) {
       var code = RULES[i].extract(text);
-      if (code) return { ok: true, company: RULES[i].company, code: code };
+      if (code) return { ok: true, company: RULES[i].company, code: code, needsRef: !!RULES[i].needsRef, priority: RULES[i].priority || 0 };
     }
     for (var j = 0; j < WRONG_BARCODE_HINTS.length; j++) {
       if (WRONG_BARCODE_HINTS[j].test.test(text) || WRONG_BARCODE_HINTS[j].test.test(flat(text))) {
@@ -103,7 +133,42 @@
     return { ok: false, reason: 'unknown', hint: '無法辨認的條碼格式' };
   }
 
-  var api = { classify: classify, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
+  /**
+   * 從 OCR 文字中找出單號（相機讀不到條碼時用）
+   * 回傳 { company, code, ref } 或 null
+   */
+  function fromText(text) {
+    var t = String(text || '').toUpperCase().replace(/[Oo](?=\d)/g, '0');
+    // T6：Bar Code 下的數字（15 位 - 2 位），OCR 有時會在數字中間加空格
+    var m = t.match(/(\d[\d ]{13,20}\d) ?- ?(\d{2})(?!\d)/);
+    if (m) {
+      var base = m[1].replace(/ /g, '');
+      if (base.length === 15) {
+        return { company: 'T6', code: base + '-' + m[2], ref: refFromText(t, base), needsRef: true };
+      }
+    }
+    // 其他公司：逐個字詞檢查，優先級高的先用
+    var tokens = t.split(/[\s:：]+/), best = null;
+    for (var i = 0; i < tokens.length; i++) {
+      var r = classify(tokens[i]);
+      if (r.ok && (!best || r.priority > best.priority)) best = r;
+    }
+    return best ? { company: best.company, code: best.code, ref: '', needsRef: best.needsRef, priority: best.priority } : null;
+  }
+
+  // Customer Ref：15 位數字，後面不是「-」，而且不是 Bar Code 本身
+  function refFromText(text, exclude) {
+    var t = String(text || '').toUpperCase();
+    var after = t.split(/CUSTOMER\s*REF/)[1];
+    var pools = after ? [after, t] : [t];
+    for (var p = 0; p < pools.length; p++) {
+      var re = /(^|[^\d-])(\d{15})(?![\d]|\s?-)/g, m;
+      while ((m = re.exec(pools[p]))) { if (m[2] !== exclude) return m[2]; }
+    }
+    return '';
+  }
+
+  var api = { classify: classify, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabelRules = api;
 })(this);

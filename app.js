@@ -76,13 +76,13 @@
   }
 
   // ---------- 記錄 ----------
-  function addRecord(company, code, status, note) {
+  function addRecord(company, code, status, note, ref) {
     var now = new Date();
     var rec = {
       id: now.getTime() + '-' + Math.random().toString(36).slice(2, 7),
       ts: now.toISOString(), date: fmtDate(now), time: fmtTime(now),
       batch: settings.batch, operator: settings.operator,
-      company: company, code: code, status: status, note: note || ''
+      company: company, code: code, ref: ref || '', status: status, note: note || ''
     };
     records.push(rec);
     if (!persist()) { records.pop(); return null; }
@@ -91,6 +91,7 @@
     return rec;
   }
 
+  var lastPriorityAt = 0;
   var lastOkCode = '', lastOkAt = 0, lastMsgKey = '', lastMsgAt = 0;
 
   function handleScan(raw, source) {
@@ -99,7 +100,13 @@
 
     if (r.ok) {
       // 同一個條碼仍在鏡頭前：不重複提示
-      if (r.code === lastOkCode && now - lastOkAt < 4000 && source === 'camera') return true;
+      if (r.code === lastOkCode && now - lastOkAt < 4000 && source === 'camera') {
+        lastOkAt = now; if (r.priority) lastPriorityAt = now;   // 仍在鏡頭前：延長時間
+        return true;
+      }
+      // 剛記錄了優先標籤（如 WKY…-001）：5 秒內忽略同一件貨上的其他物流標籤，避免重複計算
+      if (source === 'camera' && !r.priority && now - lastPriorityAt < 5000) return true;
+      if (r.priority) lastPriorityAt = now;
       if (codes.has(r.code)) {
         lastOkCode = r.code; lastOkAt = now;
         var idx = codes.get(r.code);
@@ -108,8 +115,15 @@
         showResult('warn', '⚠ 已掃過（第 ' + (idx + 1) + ' 筆，' + prev.time + '）', r.code);
         return true;
       }
-      addRecord(r.company, r.code, '正常', '');
       lastOkCode = r.code; lastOkAt = now;
+      tgeModeUntil = 0; $('cam').classList.remove('qr');
+      if (r.needsRef) {
+        // T6：需要另外輸入 Customer Ref
+        beep('ok');
+        openRefDialog(r.company, r.code, '', scanning);
+        return true;
+      }
+      addRecord(r.company, r.code, '正常', '');
       beep('ok');
       showResult('ok', '✓ ' + r.company, r.code);
       return true;
@@ -119,7 +133,7 @@
     var key = r.reason + '|' + raw;
     if (source === 'camera' && key === lastMsgKey && now - lastMsgAt < 3000) return false;
     lastMsgKey = key; lastMsgAt = now;
-    beep('bad');
+    if (!/Team Global/.test(r.hint)) beep('bad');
     if (r.reason === 'unknown') {
       pendingUnknown = String(raw).slice(0, 80);
       showResult('bad', '✗ ' + r.hint, pendingUnknown,
@@ -130,11 +144,23 @@
         showResult('bad', '已記錄為異常', pendingUnknown);
         pendingUnknown = '';
       };
+    } else if (/Team Global/.test(r.hint)) {
+      // 認出 Team Global 標籤，但未讀到 QR code：轉為 QR 專用模式
+      var wasOn = now < tgeModeUntil;
+      tgeModeUntil = now + 8000;
+      $('cam').classList.add('qr');
+      if (!wasOn) beep('warn');
+      showResult('warn', 'Team Global：請把 QR code 移到方框內，靠近一點', '正在讀取 QR code…',
+        '<button class="btn small" id="tgeManualBtn">讀不到？手動輸入 Connote</button>');
+      $('tgeManualBtn').onclick = function () { openManual(TGE_PREFIX); };
+      return false;
     } else {
       showResult('bad', '✗ ' + r.hint, String(raw).slice(0, 40));
     }
     return false;
   }
+  var tgeModeUntil = 0;
+  var TGE_PREFIX = '906503000';
   var pendingUnknown = '';
 
   // ---------- 畫面 ----------
@@ -160,7 +186,7 @@
       html += '<div class="item' + (r.status !== '正常' ? ' abn' : '') + '">' +
         '<div class="no">' + (batchRecs.indexOf(r) + 1) + '</div>' +
         '<div><div class="code">' + esc(r.code) + '</div>' +
-        '<div class="meta">' + esc(r.company) + ' · ' + esc(r.time) + (r.status !== '正常' ? ' · ' + esc(r.status) : '') + '</div></div>' +
+        '<div class="meta">' + esc(r.company) + (r.ref ? ' · Ref ' + esc(r.ref) : '') + ' · ' + esc(r.time) + (r.status !== '正常' ? ' · ' + esc(r.status) : '') + '</div></div>' +
         '<button class="del" data-id="' + esc(r.id) + '" aria-label="刪除">×</button></div>';
     }
     $('list').innerHTML = html || '<div class="empty">本批未有記錄</div>';
@@ -212,8 +238,9 @@
     d.returnValue = ''; d.showModal();
   };
 
-  $('manualBtn').onclick = function () {
-    $('manualInput').value = ''; $('manualDetect').textContent = '';
+  $('manualBtn').onclick = function () { openManual(''); };
+  function openManual(prefill) {
+    $('manualInput').value = prefill || ''; $('manualDetect').textContent = prefill ? '請輸入標籤上 CONNOTE # 的餘下數字' : '';
     var d = $('manualDlg');
     d.onclose = function () {
       if (d.returnValue !== 'save') return;
@@ -227,8 +254,11 @@
       }
     };
     d.returnValue = ''; d.showModal();
-    setTimeout(function () { $('manualInput').focus(); }, 50);
-  };
+    setTimeout(function () {
+      var el = $('manualInput'); el.focus();
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {}
+    }, 50);
+  }
   $('manualInput').addEventListener('input', function () {
     var v = this.value.trim().toUpperCase();
     if (!v) { $('manualDetect').textContent = ''; return; }
@@ -289,6 +319,7 @@
       { header: '時間', key: 'time', width: 10 },
       { header: '物流公司', key: 'company', width: 20 },
       { header: '單號', key: 'code', width: 28 },
+      { header: 'Customer Ref', key: 'ref', width: 20 },
       { header: '狀態', key: 'status', width: 8 },
       { header: '批次', key: 'batch', width: 12 },
       { header: '掃描人員', key: 'operator', width: 12 },
@@ -299,22 +330,24 @@
       var ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
       ws.columns = cols;
       ws.getColumn('code').numFmt = '@';
+      ws.getColumn('ref').numFmt = '@';
       var hr = ws.getRow(1);
       hr.font = { bold: true, color: { argb: 'FFFFFFFF' } }; hr.height = 22;
       hr.eachCell(function (c) { c.fill = headerFill; c.alignment = { vertical: 'middle' }; });
       data.forEach(function (r, i) {
         var row = ws.addRow({
-          no: i + 1, date: r.date, time: r.time, company: r.company, code: String(r.code),
+          no: i + 1, date: r.date, time: r.time, company: r.company, code: String(r.code), ref: r.ref ? String(r.ref) : '',
           status: r.status, batch: r.batch, operator: r.operator, note: r.note
         });
         row.getCell('code').value = String(r.code);
+        row.getCell('ref').value = r.ref ? String(r.ref) : '';
         row.eachCell({ includeEmpty: true }, function (c) {
           c.border = border;
           if (r.status !== '正常') c.fill = badFill;
         });
       });
       if (!data.length && emptyText) ws.addRow({ no: '', company: emptyText });
-      if (data.length) ws.autoFilter = { from: 'A1', to: 'I' + (data.length + 1) };
+      if (data.length) ws.autoFilter = { from: 'A1', to: 'J' + (data.length + 1) };
       return ws;
     }
 
@@ -385,7 +418,7 @@
   }
 
   // ---------- 相機掃描 ----------
-  var stream = null, track = null, scanning = false, busy = false, torchOn = false;
+  var stream = null, track = null, scanning = false, busy = false, torchOn = false, paused = false;
   var canvas = document.createElement('canvas');
   var ctx = canvas.getContext('2d', { willReadFrequently: true });
   var readerReady = null;
@@ -420,7 +453,7 @@
       await prepareReader();
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }
       });
       var v = $('video');
       v.srcObject = stream; await v.play();
@@ -431,7 +464,15 @@
           track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
         }
         $('torchBtn').hidden = !caps.torch;
-      } catch (e) { $('torchBtn').hidden = true; }
+        $('ocrBtn').hidden = false;
+        zoomSteps = [];
+        if (caps.zoom && caps.zoom.max > 1) {
+          [1, 1.5, 2, 3].forEach(function (z) { if (z >= caps.zoom.min && z <= caps.zoom.max) zoomSteps.push(z); });
+        }
+        zoomIdx = 0;
+        $('zoomBtn').hidden = zoomSteps.length < 2;
+        $('zoomBtn').textContent = '🔍 1x';
+      } catch (e) { $('torchBtn').hidden = true; $('zoomBtn').hidden = true; }
       scanning = true;
       $('cam').classList.add('on'); $('camIdle').style.display = 'none';
       $('scanBtn').textContent = '停止掃描'; $('scanBtn').classList.remove('primary'); $('scanBtn').classList.add('dark');
@@ -453,34 +494,63 @@
     stream = null; track = null; torchOn = false;
     $('video').srcObject = null;
     $('cam').classList.remove('on'); $('camIdle').style.display = '';
-    $('torchBtn').hidden = true;
+    $('torchBtn').hidden = true; $('zoomBtn').hidden = true; $('ocrBtn').hidden = true;
+    tgeModeUntil = 0; $('cam').classList.remove('qr');
     $('scanBtn').textContent = '開始掃描'; $('scanBtn').classList.add('primary'); $('scanBtn').classList.remove('dark');
+  }
+
+  // 每一格畫面輪流用不同方法讀取：
+  // 一般模式：全部格式（快）與高解像度 QR 交替；Team Global 模式：只讀 QR，多種處理方法
+  var QR_ONLY = { formats: ['QRCode'], tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 2, textMode: 'HRI' };
+  function opts(base, extra) { var o = {}; for (var k in base) o[k] = base[k]; for (var j in extra) o[j] = extra[j]; return o; }
+  var PASSES_NORMAL = [
+    { maxW: 1280, crop: 1, o: READ_OPTS },
+    { maxW: 2560, crop: 1, o: QR_ONLY },
+    { maxW: 1280, crop: 1, o: READ_OPTS },
+    { maxW: 2560, crop: 0.65, o: opts(QR_ONLY, { binarizer: 'GlobalHistogram' }) }
+  ];
+  var PASSES_TGE = [
+    { maxW: 2560, crop: 1, o: QR_ONLY },
+    { maxW: 2560, crop: 0.65, o: opts(QR_ONLY, { tryDenoise: true }) },
+    { maxW: 2560, crop: 1, o: opts(QR_ONLY, { binarizer: 'GlobalHistogram' }) },
+    { maxW: 2560, crop: 0.5, o: QR_ONLY }
+  ];
+  var passNo = 0;
+
+  function grab(v, maxW, crop) {
+    var vw = v.videoWidth, vh = v.videoHeight;
+    var sw = vw * crop, sh = vh * crop, sx = (vw - sw) / 2, sy = (vh - sh) / 2;
+    var scale = Math.min(1, maxW / Math.max(sw, sh));
+    canvas.width = Math.round(sw * scale); canvas.height = Math.round(sh * scale);
+    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+    return ctx.getImageData(0, 0, canvas.width, canvas.height);
   }
 
   async function loop() {
     if (!scanning) return;
     var v = $('video');
-    if (!busy && v.readyState >= 2 && v.videoWidth) {
+    if (!busy && !paused && v.readyState >= 2 && v.videoWidth) {
       busy = true;
       try {
-        var maxW = 1280;
-        var scale = Math.min(1, maxW / v.videoWidth);
-        canvas.width = Math.round(v.videoWidth * scale);
-        canvas.height = Math.round(v.videoHeight * scale);
-        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-        var img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        var results = await ZXingWASM.readBarcodes(img, READ_OPTS);
+        var tge = Date.now() < tgeModeUntil;
+        if (!tge) $('cam').classList.remove('qr');
+        var list = tge ? PASSES_TGE : PASSES_NORMAL;
+        var pass = list[passNo++ % list.length];
+        var results = await ZXingWASM.readBarcodes(grab(v, pass.maxW, pass.crop), pass.o);
         if (results && results.length) {
           // 一張標籤可能有多個條碼：優先處理符合規則的那個
           var texts = results.filter(function (r) { return r.isValid !== false && r.text; }).map(function (r) { return r.text; });
           var good = texts.filter(function (t) { return LabelRules.classify(t).ok; });
+          // 同一畫面有多個單號：只記錄優先級最高的（例如 WKY…-001 優先於 Hunter 標籤）
+          var top = Math.max.apply(null, good.map(function (t) { return LabelRules.classify(t).priority || 0; }).concat([0]));
+          if (top > 0) good = good.filter(function (t) { return (LabelRules.classify(t).priority || 0) === top; });
           if (good.length) good.forEach(function (t) { handleScan(t, 'camera'); });
           else if (texts.length) handleScan(texts[0], 'camera');
         }
       } catch (e) { console.error(e); }
       busy = false;
     }
-    setTimeout(loop, 120);
+    setTimeout(loop, 60);
   }
 
   $('scanBtn').onclick = function () {
@@ -493,9 +563,122 @@
     torchOn = !torchOn;
     track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function () { toast('這部手機不支援電筒'); });
   };
+  var zoomSteps = [], zoomIdx = 0;
+  $('zoomBtn').onclick = function () {
+    if (!track || zoomSteps.length < 2) return;
+    zoomIdx = (zoomIdx + 1) % zoomSteps.length;
+    var z = zoomSteps[zoomIdx];
+    track.applyConstraints({ advanced: [{ zoom: z }] })
+      .then(function () { $('zoomBtn').textContent = '🔍 ' + z + 'x'; })
+      .catch(function () { toast('這部手機不支援放大'); });
+  };
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && scanning) stopCamera();
   });
+
+
+  // ---------- 文字辨識（OCR）----------
+  var ocrWorker = null;
+  function getOcr() {
+    if (!ocrWorker) {
+      var base = new URL('vendor/', location.href).href;
+      ocrWorker = Tesseract.createWorker('eng', 1, {
+        workerPath: base + 'worker.min.js', corePath: base, langPath: base,
+        gzip: true, workerBlobURL: false
+      }).catch(function (e) { ocrWorker = null; throw e; });
+    }
+    return ocrWorker;
+  }
+
+  // 擷取目前相機畫面做 OCR：輪流試幾種版面分析模式，直到 parse() 找到結果
+  async function ocrFind(parse) {
+    var v = $('video');
+    if (!scanning || !v.videoWidth) throw new Error('請先開始掃描');
+    var c = document.createElement('canvas');
+    var scale = Math.min(1, 2000 / Math.max(v.videoWidth, v.videoHeight));
+    c.width = Math.round(v.videoWidth * scale); c.height = Math.round(v.videoHeight * scale);
+    var cx = c.getContext('2d');
+    cx.filter = 'grayscale(1)';
+    cx.drawImage(v, 0, 0, c.width, c.height);
+    var w = await getOcr();
+    var modes = ['3', '11', '6'];
+    for (var i = 0; i < modes.length; i++) {
+      await w.setParameters({ tessedit_pageseg_mode: modes[i] });
+      var res = await w.recognize(c);
+      var txt = (res && res.data && res.data.text) || '';
+      console.log('OCR psm ' + modes[i] + ':', txt);
+      var found = parse(txt);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  $('ocrBtn').onclick = async function () {
+    if (!scanning) { toast('請先開始掃描'); return; }
+    var btn = this; btn.disabled = true; paused = true;
+    showResult('', '🔤 正在讀取標籤文字…', '請保持手機不動（約 3–8 秒）');
+    try {
+      var f = await ocrFind(LabelRules.fromText);
+      if (!f) {
+        beep('bad');
+        showResult('bad', '✗ 讀不到單號文字', '請靠近一點、正對標籤再試，或用手動輸入');
+      } else if (f.needsRef) {
+        beep('ok');
+        openRefDialog(f.company, f.code, f.ref, false);
+      } else {
+        handleScan(f.code, 'ocr');
+      }
+    } catch (e) {
+      console.error(e); showResult('bad', '文字辨識失敗', (e && e.message) || String(e));
+    } finally {
+      btn.disabled = false;
+      if (!$('refDlg').open) paused = false;
+    }
+  };
+
+  // ---------- Customer Ref 對話框（T6）----------
+  function openRefDialog(company, code, ref, autoOcr) {
+    paused = true;
+    $('refTitle').textContent = company + '：確認單號和 Customer Ref';
+    $('refCode').value = code; $('refInput').value = ref || '';
+    $('refStatus').textContent = ref ? '已從標籤讀取，請核對' : '';
+    var d = $('refDlg');
+    d.onclose = function () {
+      paused = false;
+      if (d.returnValue !== 'save') { showResult('', '已取消', code); return; }
+      var c2 = $('refCode').value.trim().toUpperCase().replace(/\s+/g, '');
+      var r2 = $('refInput').value.trim().replace(/\s+/g, '');
+      var chk = LabelRules.classify(c2);
+      if (codes.has(c2)) {
+        var idx = codes.get(c2);
+        beep('warn'); showResult('warn', '⚠ 已掃過（第 ' + (idx + 1) + ' 筆，' + records[idx].time + '）', c2);
+        return;
+      }
+      var status = chk.ok && r2 ? '正常' : '異常';
+      var note = !chk.ok ? '單號格式不符' : (!r2 ? '缺少 Customer Ref' : '');
+      addRecord(chk.ok ? chk.company : company, c2, status, note, r2);
+      lastOkCode = c2; lastOkAt = Date.now();
+      if (status === '正常') { beep('ok'); showResult('ok', '✓ ' + company + '　Ref ' + r2, c2); }
+      else { beep('warn'); showResult('warn', '已記錄為異常（' + note + '）', c2); }
+    };
+    d.returnValue = ''; d.showModal();
+    if (autoOcr && !ref) refOcr();
+  }
+
+  async function refOcr() {
+    if (!scanning) { $('refStatus').textContent = '相機未開啟，請手動輸入'; return; }
+    $('refStatus').textContent = '🔤 正在讀取 Customer Ref…（保持手機對準標籤）';
+    $('refOcrBtn').disabled = true;
+    try {
+      var excl = $('refCode').value.split('-')[0];
+      var ref = await ocrFind(function (t) { return LabelRules.refFromText(t, excl) || null; });
+      if (ref) { $('refInput').value = ref; $('refStatus').textContent = '✓ 已讀取，請核對號碼'; }
+      else $('refStatus').textContent = '讀不到 Customer Ref，請再試或手動輸入';
+    } catch (e) {
+      $('refStatus').textContent = '文字辨識失敗，請手動輸入';
+    } finally { $('refOcrBtn').disabled = false; }
+  }
+  $('refOcrBtn').onclick = function (e) { e.preventDefault(); refOcr(); };
 
   // ---------- 啟動 ----------
   render();

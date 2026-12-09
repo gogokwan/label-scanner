@@ -1,9 +1,12 @@
 // 離線快取：更新 App 時把版本號 +1
-const CACHE = 'label-scanner-v1';
+const CACHE = 'label-scanner-v5';
 const FILES = [
   './', './index.html', './app.js', './rules.js', './manifest.webmanifest',
   './vendor/zxing-reader.js', './vendor/zxing_reader.wasm', './vendor/exceljs.min.js',
-  './icons/icon-192.png', './icons/icon-512.png'
+  './icons/icon-192.png', './icons/icon-512.png',
+  './vendor/tesseract.min.js', './vendor/worker.min.js',
+  './vendor/tesseract-core-lstm.wasm.js', './vendor/tesseract-core-simd-lstm.wasm.js',
+  './vendor/tesseract-core-relaxedsimd-lstm.wasm.js', './vendor/eng.traineddata.gz'
 ];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
