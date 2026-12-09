@@ -18,7 +18,7 @@
   // 正確的標籤（會被記錄）
   var RULES = [
     {
-      company: '澳洲海運大貨',
+      company: 'Crazy',
       // 第二張標籤：單號 + 件數，例如 WKY611015239-001（第 1 件）
       // priority：同一個畫面有多個條碼時優先記錄這個，並暫時忽略同一件貨上的其他物流標籤
       priority: 10,
@@ -108,8 +108,8 @@
     { test: /^\(?00\)?\d{18}$/, hint: 'Team Global Express：這是箱碼，請掃 QR code' },
     { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
-    { test: /^[A-Z]{3}\d{9}$/i, hint: '澳洲海運大貨：請掃有「-001」件數的條碼（左邊第二張標籤）' },
-    { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 WKY…-001 件數條碼' },
+    { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy：請掃有「-001」件數的條碼' },
+    { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
     { test: /^RICH[A-Z0-9]+-\d+$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /\|/, hint: '這是地址二維碼，請掃長條碼' }
   ];
