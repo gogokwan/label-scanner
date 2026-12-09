@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2937">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="入貨掃描">
+<title>入貨掃描</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #ffffff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
+    --ok: #15803d; --ok-bg: #dcfce7; --warn: #a16207; --warn-bg: #fef9c3; --bad: #b91c1c; --bad-bg: #fee2e2;
+    --primary: #1f2937; --accent: #2563eb;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Segoe UI", Roboto, sans-serif; }
+  body { padding-bottom: env(safe-area-inset-bottom); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--primary); color: #fff;
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px; display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  header .chip { background: rgba(255,255,255,.14); border: 0; color: #fff; border-radius: 999px; padding: 6px 12px; font-size: 14px; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px; display: grid; gap: 12px; }
+  .card { background: var(--card); border-radius: 14px; padding: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cam { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }
+  .cam video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam .idle { position: absolute; inset: 0; display: grid; place-items: center; color: #d1d5db; font-size: 15px; text-align: center; padding: 20px; }
+  .cam .guide { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: rgba(239,68,68,.8); box-shadow: 0 0 8px rgba(239,68,68,.9); display: none; }
+  .cam.on .guide { display: block; }
+  .cam .flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .15s; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; }
+  .btn { flex: 1; min-height: 52px; border: 0; border-radius: 12px; font-size: 17px; font-weight: 600; background: var(--line); color: var(--ink); padding: 0 14px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.dark { background: var(--primary); color: #fff; }
+  .btn.danger { background: var(--bad-bg); color: var(--bad); }
+  .btn.small { min-height: 42px; font-size: 15px; flex: 0 0 auto; }
+  .btn:disabled { opacity: .45; }
+  .result { border-radius: 12px; padding: 14px; min-height: 76px; display: grid; gap: 4px; align-content: center; background: var(--line); }
+  .result .t1 { font-size: 15px; font-weight: 600; }
+  .result .t2 { font-size: 22px; font-weight: 800; word-break: break-all; font-variant-numeric: tabular-nums; }
+  .result.ok { background: var(--ok-bg); color: var(--ok); }
+  .result.warn { background: var(--warn-bg); color: var(--warn); }
+  .result.bad { background: var(--bad-bg); color: var(--bad); }
+  .result .extra { margin-top: 6px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; text-align: center; }
+  .stats .n { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .stats .l { font-size: 13px; color: var(--muted); }
+  .stats .bad .n { color: var(--bad); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chips span { background: var(--bg); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+  .list h2 { font-size: 15px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .list h2 small { color: var(--muted); font-weight: 400; }
+  .item { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .item .no { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+  .item .code { font-weight: 700; font-size: 15px; word-break: break-all; font-variant-numeric: tabular-nums; }
+  .item .meta { font-size: 12px; color: var(--muted); }
+  .item.abn .code { color: var(--bad); }
+  .item .del { border: 0; background: none; color: var(--muted); font-size: 22px; width: 40px; height: 40px; }
+  .empty { color: var(--muted); text-align: center; padding: 18px 0; font-size: 14px; }
+  dialog { border: 0; border-radius: 16px; padding: 18px; width: min(92vw, 420px); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 12px; font-size: 18px; }
+  dialog label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 4px; }
+  dialog input, dialog select { width: 100%; font-size: 18px; padding: 12px; border: 1px solid #d1d5db; border-radius: 10px; }
+  dialog .row { margin-top: 16px; }
+  dialog p { margin: 6px 0; line-height: 1.5; }
+  .hint { font-size: 13px; color: var(--muted); }
+  .detect { margin-top: 8px; font-size: 14px; font-weight: 600; }
+  .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #111827; color: #fff;
+    padding: 10px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
+  .toast.show { opacity: .95; }
+</style>
+</head>
+<body>
+<header>
+  <h1>入貨掃描</h1>
+  <button class="chip" id="batchChip" aria-label="批次">第1批</button>
+  <button class="chip" id="settingsBtn" aria-label="設定">⚙︎</button>
+</header>
+
+<main>
+  <section class="card">
+    <div class="cam" id="cam">
+      <video id="video" playsinline muted></video>
+      <div class="guide"></div>
+      <div class="idle" id="camIdle">按「開始掃描」開啟相機<br>把標籤條碼放在畫面中間</div>
+      <div class="flash" id="flash"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" id="scanBtn">開始掃描</button>
+      <button class="btn small" id="torchBtn" hidden>🔦 電筒</button>
+    </div>
+  </section>
+
+  <section class="result" id="result" aria-live="polite">
+    <div class="t1">準備就緒</div>
+    <div class="t2">—</div>
+  </section>
+
+  <section class="card">
+    <div class="stats">
+      <div><div class="n" id="statBatch">0</div><div class="l">本批箱數</div></div>
+      <div><div class="n" id="statAll">0</div><div class="l">全部記錄</div></div>
+      <div class="bad"><div class="n" id="statBad">0</div><div class="l">異常</div></div>
+    </div>
+    <div class="chips" id="companyChips"></div>
+  </section>
+
+  <section class="row">
+    <button class="btn" id="manualBtn">⌨︎ 手動輸入</button>
+    <button class="btn dark" id="exportBtn">⇪ 匯出 Excel</button>
+  </section>
+
+  <section class="card list">
+    <h2>記錄 <small id="listInfo"></small></h2>
+    <div id="list"></div>
+  </section>
+
+  <section class="row">
+    <button class="btn" id="newBatchBtn">開始新一批</button>
+    <button class="btn danger" id="clearBtn">清除記錄</button>
+  </section>
+  <p class="hint" style="text-align:center">記錄只儲存在這部手機。請定期匯出 Excel。</p>
+</main>
+
+<!-- 設定 -->
+<dialog id="settingsDlg">
+  <form method="dialog">
+    <h3>設定</h3>
+    <label for="opInput">掃描人員</label>
+    <input id="opInput" autocomplete="name" placeholder="例如：陳大文">
+    <label for="batchInput">批次名稱</label>
+    <input id="batchInput" placeholder="例如：第1批、第2車">
+    <p class="hint">掃描人員和批次會記錄在每一筆資料內。</p>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn primary" value="save" id="settingsSave">儲存</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 手動輸入 -->
+<dialog id="manualDlg">
+  <form method="dialog">
+    <h3>手動輸入</h3>
+    <label for="manualInput">單號</label>
+    <input id="manualInput" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="例如：MP0091421648">
+    <div class="detect" id="manualDetect"></div>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn primary" value="save" id="manualSave">記錄</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 匯出 -->
+<dialog id="exportDlg">
+  <form method="dialog">
+    <h3>匯出 Excel</h3>
+    <label for="exportScope">匯出範圍</label>
+    <select id="exportScope">
+      <option value="batch">只匯出本批</option>
+      <option value="all">全部記錄</option>
+    </select>
+    <p class="hint" id="exportInfo"></p>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn primary" value="go" id="exportGo">匯出</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- 確認 -->
+<dialog id="confirmDlg">
+  <form method="dialog">
+    <h3 id="confirmTitle">確認</h3>
+    <p id="confirmText"></p>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn danger" value="ok" id="confirmOk">確定</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="rules.js"></script>
+<script src="vendor/zxing-reader.js"></script>
+<script src="vendor/exceljs.min.js" defer></script>
+<script src="app.js"></script>
+</body>
+</html>

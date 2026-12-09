@@ -1,0 +1,109 @@
+/*
+ * 標籤分類規則
+ * 每條規則：company（公司名）、extract（從條碼內容取出需要的號碼，取不到就回傳 null）
+ * 要新增公司，在 RULES 加一條即可。
+ */
+(function (root) {
+  'use strict';
+
+  // 清理條碼內容：去掉 GS1 的符號識別碼、分隔字元和括號
+  function flat(raw) {
+    return String(raw)
+      .replace(/^\](C1|Q3|d2|e0)/, '')
+      .replace(/\x1d/g, '')
+      .replace(/[()]/g, '')
+      .trim();
+  }
+
+  // 正確的標籤（會被記錄）
+  var RULES = [
+    {
+      company: '澳洲海派小貨',
+      // 需要第二個條碼，例如 TH3193357AU-1
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^TH\d{6,9}AU-\d{1,3}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: 'Hunter Express',
+      // 例如 SNT1089090010012194
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^SNT\d{12,20}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: '自派',
+      // 例如 MS701282591
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^MS\d{9,11}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: 'Aramex',
+      // 例如 MP0091421648
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^MP\d{10}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
+      company: 'Australia Post',
+      // AP Article Id，例如 36YYC501954401000930302
+      // 長條碼和 DataMatrix 二維碼（(91) 欄位）都可以讀到
+      extract: function (raw) {
+        // 保留括號和分隔字元，避免和後面的 GS1 欄位黏在一起
+        var s = String(raw).trim().toUpperCase().replace(/^\](C1|d2|Q3|e0)/i, '');
+        var m = s.match(/(\d{2}[A-Z]{3}\d{18})(?=$|[^0-9])/);
+        return m ? m[1] : null;
+      }
+    },
+    {
+      company: 'Team Global Express',
+      // Connote 在 QR code 內，例如 "00593529786153826595  B9065030002270 ..."
+      // 手動輸入 13 位數字也接受
+      extract: function (raw) {
+        var s = String(raw).trim();
+        var m = s.match(/^\(?00\)?\d{18}\s+[A-Z]?(\d{13})(?!\d)/);
+        if (m) return m[1];
+        m = s.match(/^\d{13}$/);
+        return m ? m[0] : null;
+      }
+    }
+  ];
+
+  // 標籤上「不是要掃的那個條碼」：不記錄，提示員工改掃正確的條碼
+  var WRONG_BARCODE_HINTS = [
+    { test: /^TH\d{6,9}AU$/i, hint: '澳洲海派：請掃下方帶「-1」的條碼' },
+    { test: /^\(?00\)?\d{18}$/, hint: 'Team Global Express：這是箱碼，請掃 QR code' },
+    { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
+    { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
+    { test: /\|/, hint: '這是地址二維碼，請掃長條碼' }
+  ];
+
+  /**
+   * 判斷條碼內容
+   * 回傳 { ok: true, company, code } 或 { ok: false, reason, hint }
+   */
+  function classify(raw) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!text) return { ok: false, reason: 'empty', hint: '條碼內容是空的' };
+
+    for (var i = 0; i < RULES.length; i++) {
+      var code = RULES[i].extract(text);
+      if (code) return { ok: true, company: RULES[i].company, code: code };
+    }
+    for (var j = 0; j < WRONG_BARCODE_HINTS.length; j++) {
+      if (WRONG_BARCODE_HINTS[j].test.test(text) || WRONG_BARCODE_HINTS[j].test.test(flat(text))) {
+        return { ok: false, reason: 'wrong-barcode', hint: WRONG_BARCODE_HINTS[j].hint };
+      }
+    }
+    return { ok: false, reason: 'unknown', hint: '無法辨認的條碼格式' };
+  }
+
+  var api = { classify: classify, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.LabelRules = api;
+})(this);
