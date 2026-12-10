@@ -38,11 +38,12 @@
     },
     {
       company: 'T6',
-      // 下方 Bar Code：參考號 + 箱號，例如 HUANG20260817-2 或 768202609020017-04（-2 = 這批貨的第 2 箱）
+      // 下方 Bar Code：參考號 + 箱號，例如 RICH6M260846462-07、HUANG20260817-2（-07 = 這批貨的第 7 箱）
       pieces: true,   // 記錄時分開：單號 HUANG20260817 + 件號 2
       extract: function (raw) {
         var s = String(raw).trim().toUpperCase().replace(/\s+/g, '');
-        if (/^RICH/.test(s)) return null;   // 上面的 Tracking No 不是要掃的條碼
+        // Tracking No 是 RICH…-7（1 位數 = 總箱數），不記錄；下方 Bar Code 是 RICH…-07（2 位數 = 第幾箱）
+        if (/^RICH/.test(s) && !/-\d{2,3}$/.test(s)) return null;
         var m = s.match(/^(?=[A-Z0-9]*\d)[A-Z0-9]{6,20}-\d{1,3}$/);
         return m ? m[0] : null;
       }
@@ -112,7 +113,7 @@
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
     { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy 主單標籤：請掃有件數的標籤（-001、-002…）' },
     { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
-    { test: /^RICH[A-Z0-9]+-\d+$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
+    { test: /^RICH[A-Z0-9]+-\d$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /^\d{15}$/, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /\|/, hint: '這是地址二維碼，請掃長條碼' }
   ];
