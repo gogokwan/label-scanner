@@ -47,24 +47,48 @@
   }
 
   // ---------- 聲音和震動 ----------
-  var audioCtx;
+  // 大聲、清楚：方波、全音量、2.7–3.4 kHz（手機喇叭最響、倉庫噪音中最易聽到）
+  // iPhone：設定為「播放」模式，靜音掣開著也會發聲（iOS 16.4 以上）
+  var audioCtx = null, master = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      master = audioCtx.createGain();
+      master.gain.value = 1.0;
+      master.connect(audioCtx.destination);
+    }
+    if (audioCtx.state !== 'running') audioCtx.resume().catch(function () {});
+    return audioCtx;
+  }
+  // 在任何點擊時解鎖聲音（iPhone 需要使用者先點擊一次）
+  ['touchstart', 'pointerdown', 'keydown'].forEach(function (ev) {
+    document.addEventListener(ev, function () { try { ensureAudio(); } catch (e) {} }, { passive: true });
+  });
+  var SOUNDS = {
+    ok:   { type: 'square',   tones: [[2700, 0.10], [3400, 0.16]] },               // 成功：高音「嗶-嗶」
+    warn: { type: 'square',   tones: [[1800, 0.16], [1800, 0.16], [1800, 0.16]] }, // 已掃過：三聲中音
+    bad:  { type: 'sawtooth', tones: [[420, 0.25], [320, 0.35]] }                  // 錯誤：低音「嘟-嘟」
+  };
   function beep(kind) {
     try {
-      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-      var tones = kind === 'ok' ? [[1250, 0.09]] : kind === 'warn' ? [[700, 0.12], [700, 0.12]] : [[330, 0.25]];
-      var t = audioCtx.currentTime;
-      tones.forEach(function (tone) {
-        var o = audioCtx.createOscillator(), g = audioCtx.createGain();
-        o.type = 'square'; o.frequency.value = tone[0];
-        g.gain.setValueAtTime(0.15, t); g.gain.exponentialRampToValueAtTime(0.001, t + tone[1]);
-        o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + tone[1]);
-        t += tone[1] + 0.06;
+      var ctx = ensureAudio(), snd = SOUNDS[kind] || SOUNDS.bad;
+      var t = ctx.currentTime + 0.02;
+      snd.tones.forEach(function (tone) {
+        var o = ctx.createOscillator(), g = ctx.createGain(), d = tone[1];
+        o.type = snd.type; o.frequency.value = tone[0];
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(1.0, t + 0.006);
+        g.gain.setValueAtTime(1.0, t + d - 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+        o.connect(g); g.connect(master); o.start(t); o.stop(t + d + 0.01);
+        t += d + 0.05;
       });
     } catch (e) { /* 沒有聲音也照常運作 */ }
-    if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 60 : [80, 60, 80]);
+    if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 150 : kind === 'warn' ? [150, 80, 150, 80, 150] : [300, 100, 300]);
     var f = $('flash');
     f.style.background = kind === 'ok' ? 'rgba(34,197,94,.45)' : kind === 'warn' ? 'rgba(234,179,8,.45)' : 'rgba(239,68,68,.45)';
-    f.style.opacity = 1; setTimeout(function () { f.style.opacity = 0; }, 180);
+    f.style.opacity = 1; setTimeout(function () { f.style.opacity = 0; }, 250);
   }
 
   // ---------- 顯示結果 ----------
@@ -281,6 +305,10 @@
     d.returnValue = ''; d.showModal();
   }
   $('settingsBtn').onclick = openSettings;
+  $('testSoundBtn').onclick = function (e) {
+    e.preventDefault();
+    beep('ok'); setTimeout(function () { beep('warn'); }, 900); setTimeout(function () { beep('bad'); }, 1900);
+  };
   $('batchChip').onclick = openSettings;
 
   $('newBatchBtn').onclick = function () {
@@ -644,7 +672,7 @@
 
   $('scanBtn').onclick = function () {
     // 在使用者點擊時啟動聲音（iPhone 需要）
-    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) {}
+    try { ensureAudio(); } catch (e) {}
     if (scanning) stopCamera(); else startCamera();
   };
   $('torchBtn').onclick = function () {
@@ -695,7 +723,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v11';
+  var APP_VERSION = 'v12';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
