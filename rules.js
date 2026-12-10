@@ -38,8 +38,8 @@
     },
     {
       company: 'T6',
-      // 下方 Bar Code，例如 768202609020017-04；另外需要輸入 Customer Ref
-      needsRef: true,
+      // 下方 Bar Code，例如 768202609020017-04（-04 = 這批貨的第 4 箱）
+      pieces: true,   // 記錄時分開：單號 768202609020017 + 件號 04
       extract: function (raw) {
         var m = String(raw).trim().replace(/\s+/g, '').match(/^\d{15}-\d{2}$/);
         return m ? m[0] : null;
@@ -152,7 +152,7 @@
     if (m) {
       var base = m[1].replace(/ /g, '');
       if (base.length === 15) {
-        return { company: 'T6', code: base + '-' + m[2], ref: refFromText(t, base), needsRef: true };
+        return { company: 'T6', code: base + '-' + m[2], ref: '', needsRef: false };
       }
     }
     // 其他公司：逐個字詞檢查，優先級高的先用
