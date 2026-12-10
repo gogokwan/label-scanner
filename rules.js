@@ -38,10 +38,12 @@
     },
     {
       company: 'T6',
-      // 下方 Bar Code，例如 768202609020017-04（-04 = 這批貨的第 4 箱）
-      pieces: true,   // 記錄時分開：單號 768202609020017 + 件號 04
+      // 下方 Bar Code：參考號 + 箱號，例如 HUANG20260817-2 或 768202609020017-04（-2 = 這批貨的第 2 箱）
+      pieces: true,   // 記錄時分開：單號 HUANG20260817 + 件號 2
       extract: function (raw) {
-        var m = String(raw).trim().replace(/\s+/g, '').match(/^\d{15}-\d{2}$/);
+        var s = String(raw).trim().toUpperCase().replace(/\s+/g, '');
+        if (/^RICH/.test(s)) return null;   // 上面的 Tracking No 不是要掃的條碼
+        var m = s.match(/^(?=[A-Z0-9]*\d)[A-Z0-9]{6,20}-\d{1,3}$/);
         return m ? m[0] : null;
       }
     },
@@ -111,6 +113,7 @@
     { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy：請掃有「-001」件數的條碼' },
     { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
     { test: /^RICH[A-Z0-9]+-\d+$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
+    { test: /^\d{15}$/, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /\|/, hint: '這是地址二維碼，請掃長條碼' }
   ];
 
@@ -147,12 +150,16 @@
    */
   function fromText(text) {
     var t = String(text || '').toUpperCase().replace(/[Oo](?=\d)/g, '0');
-    // T6：Bar Code 下的數字（15 位 - 2 位），OCR 有時會在數字中間加空格
-    var m = t.match(/(\d[\d ]{13,20}\d) ?- ?(\d{2})(?!\d)/);
+    // T6：Bar Code 下印的號碼（15 位 - 箱號），OCR 有時會在數字中間加空格
+    // 條碼本身的內容是「Customer Ref - 箱號」，所以優先用 Customer Ref 組合，與掃條碼的結果一致
+    var m = t.match(/(\d[\d ]{13,20}\d) ?- ?(\d{1,3})(?!\d)/);
     if (m) {
       var base = m[1].replace(/ /g, '');
       if (base.length === 15) {
-        return { company: 'T6', code: base + '-' + m[2], ref: '', needsRef: false };
+        var after = t.split(/CUSTOMER\s*REF\s*:?/)[1] || '';
+        var rm = after.match(/(?=[A-Z0-9]*\d)[A-Z0-9]{6,20}/);
+        var ref = rm && rm[0] !== base ? rm[0] : '';
+        return { company: 'T6', code: (ref || base) + '-' + m[2], ref: '', needsRef: false };
       }
     }
     // 其他公司：逐個字詞檢查，優先級高的先用
