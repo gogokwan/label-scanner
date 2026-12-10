@@ -100,7 +100,6 @@
     </div>
     <div class="row" style="margin-top:10px">
       <button class="btn primary" id="scanBtn">開始掃描</button>
-      <button class="btn" id="ocrBtn" hidden>🔤 讀文字</button>
       <button class="btn small" id="zoomBtn" hidden>🔍 1x</button>
       <button class="btn small" id="torchBtn" hidden>🔦 電筒</button>
     </div>
@@ -177,9 +176,6 @@
     <input id="refInput" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="例如：768202609080008">
     <div class="detect" id="refStatus"></div>
     <div class="row">
-      <button class="btn small" id="refOcrBtn" value="ocr">📷 重新讀取</button>
-    </div>
-    <div class="row">
       <button class="btn" value="cancel">取消</button>
       <button class="btn primary" value="save">記錄</button>
     </div>
@@ -220,7 +216,6 @@
 <script src="rules.js"></script>
 <script src="vendor/zxing-reader.js"></script>
 <script src="vendor/exceljs.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js" defer crossorigin="anonymous"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -489,7 +489,6 @@
           track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
         }
         $('torchBtn').hidden = !caps.torch;
-        $('ocrBtn').hidden = false;
         zoomSteps = [];
         if (caps.zoom && caps.zoom.max > 1) {
           [1, 1.5, 2, 3].forEach(function (z) { if (z >= caps.zoom.min && z <= caps.zoom.max) zoomSteps.push(z); });
@@ -519,7 +518,7 @@
     stream = null; track = null; torchOn = false;
     $('video').srcObject = null;
     $('cam').classList.remove('on'); $('camIdle').style.display = '';
-    $('torchBtn').hidden = true; $('zoomBtn').hidden = true; $('ocrBtn').hidden = true;
+    $('torchBtn').hidden = true; $('zoomBtn').hidden = true;
     tgeModeUntil = 0; $('cam').classList.remove('qr');
     $('scanBtn').textContent = '開始掃描'; $('scanBtn').classList.add('primary'); $('scanBtn').classList.remove('dark');
   }
@@ -607,71 +606,6 @@
   });
 
 
-  // ---------- 文字辨識（OCR）----------
-  var ocrWorker = null;
-  // OCR 引擎從 jsDelivr CDN 載入（固定版本），第一次用後會保存在手機，之後離線也能用
-  var OCR_CDN = 'https://cdn.jsdelivr.net/npm/';
-  function getOcr() {
-    if (!ocrWorker) {
-      if (typeof Tesseract === 'undefined') {
-        return Promise.reject(new Error(navigator.onLine ? '文字辨識元件載入中，請稍後再試' : '第一次使用文字辨識需要網絡，請連網後再試'));
-      }
-      ocrWorker = Tesseract.createWorker('eng', 1, {
-        workerPath: OCR_CDN + 'tesseract.js@7.0.0/dist/worker.min.js',
-        corePath: OCR_CDN + 'tesseract.js-core@7.0.0/',
-        langPath: OCR_CDN + '@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
-        gzip: true
-      }).catch(function (e) { ocrWorker = null; throw e; });
-    }
-    return ocrWorker;
-  }
-
-  // 擷取目前相機畫面做 OCR：輪流試幾種版面分析模式，直到 parse() 找到結果
-  async function ocrFind(parse) {
-    var v = $('video');
-    if (!scanning || !v.videoWidth) throw new Error('請先開始掃描');
-    var c = document.createElement('canvas');
-    var scale = Math.min(1, 2000 / Math.max(v.videoWidth, v.videoHeight));
-    c.width = Math.round(v.videoWidth * scale); c.height = Math.round(v.videoHeight * scale);
-    var cx = c.getContext('2d');
-    cx.filter = 'grayscale(1)';
-    cx.drawImage(v, 0, 0, c.width, c.height);
-    var w = await getOcr();
-    var modes = ['3', '11', '6'];
-    for (var i = 0; i < modes.length; i++) {
-      await w.setParameters({ tessedit_pageseg_mode: modes[i] });
-      var res = await w.recognize(c);
-      var txt = (res && res.data && res.data.text) || '';
-      console.log('OCR psm ' + modes[i] + ':', txt);
-      var found = parse(txt);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  $('ocrBtn').onclick = async function () {
-    if (!scanning) { toast('請先開始掃描'); return; }
-    var btn = this; btn.disabled = true; paused = true;
-    showResult('', '🔤 正在讀取標籤文字…', '請保持手機不動（約 3–8 秒）');
-    try {
-      var f = await ocrFind(LabelRules.fromText);
-      if (!f) {
-        beep('bad');
-        showResult('bad', '✗ 讀不到單號文字', '請靠近一點、正對標籤再試，或用手動輸入');
-      } else if (f.needsRef) {
-        beep('ok');
-        openRefDialog(f.company, f.code, f.ref, false);
-      } else {
-        handleScan(f.code, 'ocr');
-      }
-    } catch (e) {
-      console.error(e); showResult('bad', '文字辨識失敗', (e && e.message) || String(e));
-    } finally {
-      btn.disabled = false;
-      if (!$('refDlg').open) paused = false;
-    }
-  };
-
   // ---------- Customer Ref 對話框（T6）----------
   function openRefDialog(company, code, ref, autoOcr) {
     paused = true;
@@ -698,26 +632,10 @@
       else { beep('warn'); showResult('warn', '已記錄為異常（' + note + '）', c2); }
     };
     d.returnValue = ''; d.showModal();
-    if (autoOcr && !ref) refOcr();
   }
-
-  async function refOcr() {
-    if (!scanning) { $('refStatus').textContent = '相機未開啟，請手動輸入'; return; }
-    $('refStatus').textContent = '🔤 正在讀取 Customer Ref…（保持手機對準標籤）';
-    $('refOcrBtn').disabled = true;
-    try {
-      var excl = $('refCode').value.split('-')[0];
-      var ref = await ocrFind(function (t) { return LabelRules.refFromText(t, excl) || null; });
-      if (ref) { $('refInput').value = ref; $('refStatus').textContent = '✓ 已讀取，請核對號碼'; }
-      else $('refStatus').textContent = '讀不到 Customer Ref，請再試或手動輸入';
-    } catch (e) {
-      $('refStatus').textContent = '文字辨識失敗，請手動輸入';
-    } finally { $('refOcrBtn').disabled = false; }
-  }
-  $('refOcrBtn').onclick = function (e) { e.preventDefault(); refOcr(); };
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v8';
+  var APP_VERSION = 'v9';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
