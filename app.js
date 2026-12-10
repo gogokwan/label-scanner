@@ -333,12 +333,12 @@
     if (!navigator.onLine) {
       if (!n) { toast('沒有網絡，連網後再按一次即可更新'); return; }
       confirmBox('清除所有記錄',
-        '現在沒有網絡，只會刪除全部 ' + n + ' 筆記錄（所有批次）。連網後再按一次即可更新 App。清除後無法復原，請確認已匯出 Excel。',
-        function () { records = []; persist(); codes = codeIndex(); render(); toast('已清除所有記錄'); });
+        '現在沒有網絡，只會刪除全部 ' + n + ' 筆記錄（所有批次），批次重設為「第1批」。連網後再按一次即可更新 App。清除後無法復原，請確認已匯出 Excel。',
+        function () { records = []; persist(); codes = codeIndex(); settings.batch = '第1批'; save(KEY_SETTINGS, settings); render(); toast('已清除所有記錄，批次重設為第1批'); });
       return;
     }
     confirmBox('清除資料並更新',
-      (n ? '會刪除全部 ' + n + ' 筆記錄（所有批次），' : '') + '並重新下載最新版本 App。' + (n ? '清除後無法復原，請確認已匯出 Excel。' : ''),
+      (n ? '會刪除全部 ' + n + ' 筆記錄（所有批次），' : '') + '批次重設為「第1批」，並重新下載最新版本 App。' + (n ? '清除後無法復原，請確認已匯出 Excel。' : ''),
       function () { resetApp(); });
   };
 
@@ -347,6 +347,7 @@
     if (scanning) stopCamera();
     records = [];
     try { localStorage.removeItem(KEY_RECORDS); } catch (e) {}
+    settings.batch = '第1批'; save(KEY_SETTINGS, settings);   // 批次重設為第1批（保留掃描人員）
     try {
       if (window.caches) { var ks = await caches.keys(); await Promise.all(ks.map(function (k) { return caches.delete(k); })); }
     } catch (e) {}
@@ -694,7 +695,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v10';
+  var APP_VERSION = 'v11';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
