@@ -110,7 +110,7 @@
     { test: /^\(?00\)?\d{18}$/, hint: 'Team Global Express：這是箱碼，請掃 QR code' },
     { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
-    { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy：請掃有「-001」件數的條碼' },
+    { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy 主單標籤：請掃有件數的標籤（-001、-002…）' },
     { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
     { test: /^RICH[A-Z0-9]+-\d+$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /^\d{15}$/, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
@@ -183,7 +183,13 @@
     return '';
   }
 
-  var api = { classify: classify, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
+  // Crazy 主單標籤（沒有件數），例如 WKY611015239；回傳單號或 null
+  function crazyMain(raw) {
+    var m = String(raw == null ? '' : raw).trim().toUpperCase().match(/^[A-Z]{3}\d{9}$/);
+    return m ? m[0] : null;
+  }
+
+  var api = { classify: classify, crazyMain: crazyMain, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabelRules = api;
 })(this);

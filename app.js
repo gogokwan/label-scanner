@@ -117,6 +117,7 @@
       }
       lastOkCode = r.code; lastOkAt = now;
       tgeModeUntil = 0; $('cam').classList.remove('qr');
+      if (mainWatch && r.main === mainWatch.main) mainWatch = null;
       if (r.needsRef) {
         // T6：需要另外輸入 Customer Ref
         beep('ok');
@@ -132,6 +133,8 @@
     // 錯誤的條碼或未知格式：不自動記錄
     // 剛成功掃描（標籤仍在鏡頭前）：同一張標籤上的其他條碼不提示，避免蓋住綠色結果
     if (source === 'camera' && now - lastOkAt < 3000) return false;
+    var cm = LabelRules.crazyMain(raw);
+    if (cm) { onCrazyMain(cm, source, now); return false; }
     var key = r.reason + '|' + raw;
     if (source === 'camera' && key === lastMsgKey && now - lastMsgAt < 3000) return false;
     lastMsgKey = key; lastMsgAt = now;
@@ -163,6 +166,61 @@
   var tgeModeUntil = 0;
   var TGE_PREFIX = '906503000';
   var pendingUnknown = '';
+
+  // ---------- Crazy 主單標籤（沒有件數）----------
+  // 多箱的單：要掃每一箱的件數標籤；只有 1 箱的單：只有主單標籤，員工確認後記錄為第 1 件
+  var mainWatch = null, declinedMains = {}, singleOpen = false;
+  function crazyHasPieces(main) {
+    return records.some(function (x) { return x.company === 'Crazy' && x.code === main && x.status === '正常'; });
+  }
+  function onCrazyMain(main, source, now) {
+    if (singleOpen) return;
+    if (crazyHasPieces(main)) {
+      if (source === 'camera' && lastMsgKey === 'cm|' + main && now - lastMsgAt < 3000) return;
+      lastMsgKey = 'cm|' + main; lastMsgAt = now;
+      showResult('warn', 'Crazy：這張單已記錄件數標籤，不用掃主單標籤', main);
+      return;
+    }
+    if (source !== 'camera') { askSingle(main); return; }
+    if (declinedMains[main]) {
+      if (lastMsgKey === 'cm|' + main && now - lastMsgAt < 3000) return;
+      lastMsgKey = 'cm|' + main; lastMsgAt = now;
+      beep('bad'); showResult('bad', 'Crazy：請掃有件數的標籤（-001、-002…）', main);
+      return;
+    }
+    // 先等 1.5 秒：如果鏡頭同時看到件數標籤，會優先記錄件數標籤，不會彈出詢問
+    if (!mainWatch || mainWatch.main !== main || now - mainWatch.last > 2000) {
+      mainWatch = { main: main, since: now, last: now };
+      showResult('warn', 'Crazy 主單標籤', '如有件數標籤（-001…）請掃件數標籤');
+      return;
+    }
+    mainWatch.last = now;
+    if (now - mainWatch.since >= 1500) askSingle(main);
+  }
+  function askSingle(main) {
+    mainWatch = null; singleOpen = true; paused = true;
+    beep('warn');
+    $('singleCode').textContent = main;
+    var d = $('singleDlg');
+    d.onclose = function () {
+      singleOpen = false; paused = false;
+      lastOkCode = main; lastOkAt = Date.now();   // 關閉後同一張標籤短時間內不再詢問
+      if (d.returnValue === 'yes') {
+        var key = main + '-001';
+        if (codes.has(key)) {
+          var idx = codes.get(key);
+          beep('warn'); showResult('warn', '⚠ 已掃過（第 ' + (idx + 1) + ' 筆，' + records[idx].time + '）', main);
+          return;
+        }
+        addRecord('Crazy', main, '正常', '單箱（主單標籤）', '', '001', key);
+        beep('ok'); showResult('ok', '✓ Crazy　單箱（1/1）', main);
+      } else {
+        declinedMains[main] = true;
+        showResult('warn', 'Crazy：請掃每一箱的件數標籤', main + '-001、-002…');
+      }
+    };
+    d.returnValue = ''; d.showModal();
+  }
 
   // ---------- 畫面 ----------
   function render() {
@@ -249,6 +307,7 @@
       if (!v) return;
       var r = LabelRules.classify(v);
       if (r.ok) { handleScan(v, 'manual'); }
+      else if (LabelRules.crazyMain(v)) { onCrazyMain(LabelRules.crazyMain(v), 'manual', Date.now()); }
       else {
         addRecord('未知', v, '異常', '手動輸入：' + r.hint);
         beep('warn'); showResult('warn', '已記錄為異常（' + r.hint + '）', v);
@@ -635,7 +694,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v9';
+  var APP_VERSION = 'v10';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
