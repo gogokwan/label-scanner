@@ -609,12 +609,18 @@
 
   // ---------- 文字辨識（OCR）----------
   var ocrWorker = null;
+  // OCR 引擎從 jsDelivr CDN 載入（固定版本），第一次用後會保存在手機，之後離線也能用
+  var OCR_CDN = 'https://cdn.jsdelivr.net/npm/';
   function getOcr() {
     if (!ocrWorker) {
-      var base = new URL('vendor/', location.href).href;
+      if (typeof Tesseract === 'undefined') {
+        return Promise.reject(new Error(navigator.onLine ? '文字辨識元件載入中，請稍後再試' : '第一次使用文字辨識需要網絡，請連網後再試'));
+      }
       ocrWorker = Tesseract.createWorker('eng', 1, {
-        workerPath: base + 'worker.min.js', corePath: base, langPath: base,
-        gzip: true, workerBlobURL: false
+        workerPath: OCR_CDN + 'tesseract.js@7.0.0/dist/worker.min.js',
+        corePath: OCR_CDN + 'tesseract.js-core@7.0.0/',
+        langPath: OCR_CDN + '@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+        gzip: true
       }).catch(function (e) { ocrWorker = null; throw e; });
     }
     return ocrWorker;
@@ -711,7 +717,7 @@
   $('refOcrBtn').onclick = function (e) { e.preventDefault(); refOcr(); };
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v7';
+  var APP_VERSION = 'v8';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
