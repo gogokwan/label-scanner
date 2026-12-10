@@ -268,16 +268,37 @@
     $('manualDetect').textContent = r.ok ? '✓ ' + r.company : '✗ ' + r.hint + '（仍可記錄為異常）';
   });
 
+  // 清除資料並更新：刪除所有記錄和快取，重新下載最新版本
   $('clearBtn').onclick = function () {
-    if (!records.length) { toast('沒有記錄'); return; }
-    var n = records.filter(function (r) { return r.batch === settings.batch; }).length;
-    confirmBox('清除記錄',
-      '清除本批（' + settings.batch + '）的 ' + n + ' 筆記錄？清除後無法復原，請確認已匯出 Excel。',
-      function () {
-        records = records.filter(function (r) { return r.batch !== settings.batch; });
-        persist(); codes = codeIndex(); render(); toast('已清除本批記錄');
-      });
+    var n = records.length;
+    if (!navigator.onLine) {
+      if (!n) { toast('沒有網絡，連網後再按一次即可更新'); return; }
+      confirmBox('清除所有記錄',
+        '現在沒有網絡，只會刪除全部 ' + n + ' 筆記錄（所有批次）。連網後再按一次即可更新 App。清除後無法復原，請確認已匯出 Excel。',
+        function () { records = []; persist(); codes = codeIndex(); render(); toast('已清除所有記錄'); });
+      return;
+    }
+    confirmBox('清除資料並更新',
+      (n ? '會刪除全部 ' + n + ' 筆記錄（所有批次），' : '') + '並重新下載最新版本 App。' + (n ? '清除後無法復原，請確認已匯出 Excel。' : ''),
+      function () { resetApp(); });
   };
+
+  async function resetApp() {
+    showResult('', '正在清除資料並更新…', '請稍候');
+    if (scanning) stopCamera();
+    records = [];
+    try { localStorage.removeItem(KEY_RECORDS); } catch (e) {}
+    try {
+      if (window.caches) { var ks = await caches.keys(); await Promise.all(ks.map(function (k) { return caches.delete(k); })); }
+    } catch (e) {}
+    try {
+      if (navigator.serviceWorker) {
+        var regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map(function (r) { return r.unregister(); }));
+      }
+    } catch (e) {}
+    location.replace(location.pathname + '?r=' + Date.now());
+  }
 
   // ---------- 匯出 Excel ----------
   $('exportBtn').onclick = function () {
@@ -690,7 +711,7 @@
   $('refOcrBtn').onclick = function (e) { e.preventDefault(); refOcr(); };
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v6';
+  var APP_VERSION = 'v7';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
