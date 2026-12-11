@@ -29,8 +29,10 @@
       }
     },
     {
-      company: '澳洲海派小貨',
-      // 需要第二個條碼，例如 TH3193357AU-1
+      company: '華鑫',
+      // 澳洲海派小貨（華鑫）：下方條碼 = 單號 + 件數，例如 TH3193357AU-1（第 1 件）
+      priority: 10,
+      pieces: true,   // 記錄時分開：單號 TH3193357AU + 件號 1
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^TH\d{6,9}AU-\d{1,3}$/);
         return m ? m[0] : null;
@@ -118,12 +120,12 @@
 
   // 標籤上「不是要掃的那個條碼」：不記錄，提示員工改掃正確的條碼
   var WRONG_BARCODE_HINTS = [
-    { test: /^TH\d{6,9}AU$/i, hint: '澳洲海派：請掃下方帶「-1」的條碼' },
+    { test: /^TH\d{6,9}AU$/i, hint: '華鑫：請掃下方帶件數的條碼（-1、-2…）' },
     { test: /^\(?00\)?\d{18}$/, hint: 'Team Global Express：這是箱碼，請掃 QR code' },
     { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
     { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy 主單標籤：請掃有件數的標籤（-001、-002…）' },
-    { test: /^HT[A-Z0-9]{8,12}$/i, hint: '澳洲海派：這是客戶單號，請掃下方帶「-1」的條碼' },
+    { test: /^HT[A-Z0-9]{8,12}$/i, hint: '華鑫：這是客戶單號，請掃下方帶件數的條碼（-1、-2…）' },
     { test: /^SYD\d{11}$/i, hint: '華鑫主單標籤：請掃下方有件數的條碼（-1、-2…）' },
     { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
     { test: /^RICH[A-Z0-9]+-\d$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
@@ -215,7 +217,7 @@
   }
   function crazyMain(raw) { var r = mainLabel(raw); return r && r.company === 'Crazy' ? r.main : null; }
 
-  var api = { classify: classify, crazyMain: crazyMain, mainLabel: mainLabel, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
+  var api = { classify: classify, crazyMain: crazyMain, mainLabel: mainLabel, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }).filter(function (c, i, a) { return a.indexOf(c) === i; }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabelRules = api;
 })(this);
