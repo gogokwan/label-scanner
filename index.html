@@ -204,9 +204,9 @@
 <!-- Crazy：只有 1 箱？ -->
 <dialog id="singleDlg">
   <form method="dialog">
-    <h3>Crazy：這張單只有 1 箱？</h3>
+    <h3 id="singleTitle">這張單只有 1 箱？</h3>
     <p>你掃的是<b>主單標籤</b>：<br><b id="singleCode" style="font-size:20px"></b></p>
-    <p>請檢查這張單是否<b>只有 1 箱</b>。<br>如果有多箱，請按「否」，然後掃每一箱的件數標籤（-001、-002…）。</p>
+    <p>請檢查這張單是否<b>只有 1 箱</b>。<br>如果有多箱，請按「否」，然後掃每一箱的件數條碼（<span id="singleExample"></span>）。</p>
     <div class="row">
       <button class="btn" value="no">否，有多箱</button>
       <button class="btn primary" value="yes">是，只有 1 箱</button>

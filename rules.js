@@ -37,6 +37,17 @@
       }
     },
     {
+      company: '華鑫',
+      // 下方條碼：單號 + 件數，例如 SYD26101945530-1（第 1 件）
+      // 只有 1 箱的單：上下兩個條碼都是 SYD26101945528（沒有件數）→ 會詢問「只有 1 箱？」
+      priority: 10,
+      pieces: true,
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^SYD\d{11}-\d{1,3}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
       company: 'T6',
       // 下方 Bar Code：參考號 + 箱號，例如 RICH6M260846462-07、HUANG20260817-2（-07 = 這批貨的第 7 箱）
       pieces: true,   // 記錄時分開：單號 HUANG20260817 + 件號 2
@@ -112,6 +123,8 @@
     { test: /^\(?421\)?\d/, hint: 'Team Global Express：這是分揀碼，請掃 QR code' },
     { test: /^MS\d{8}$/i, hint: '自派：請掃條碼（MS 後面應有 9 位數字）' },
     { test: /^[A-Z]{3}\d{9}$/i, hint: 'Crazy 主單標籤：請掃有件數的標籤（-001、-002…）' },
+    { test: /^HT[A-Z0-9]{8,12}$/i, hint: '澳洲海派：這是客戶單號，請掃下方帶「-1」的條碼' },
+    { test: /^SYD\d{11}$/i, hint: '華鑫主單標籤：請掃下方有件數的條碼（-1、-2…）' },
     { test: /^PC\d{11}(-\d+)?$/i, hint: '這是卡板號（Pallet No.），請掃 Crazy 的 WKY…-001 件數條碼' },
     { test: /^RICH[A-Z0-9]+-\d$/i, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
     { test: /^\d{15}$/, hint: 'T6：這是 Tracking No，請掃下方的 Bar Code' },
@@ -184,13 +197,25 @@
     return '';
   }
 
-  // Crazy 主單標籤（沒有件數），例如 WKY611015239；回傳單號或 null
-  function crazyMain(raw) {
-    var m = String(raw == null ? '' : raw).trim().toUpperCase().match(/^[A-Z]{3}\d{9}$/);
-    return m ? m[0] : null;
+  // 主單標籤（沒有件數）：Crazy 例如 WKY611015239；華鑫 例如 SYD26101945528
+  // 回傳 { company, main, single（只有 1 箱時記錄的件號）, example（件數標籤的樣子）} 或 null
+  var MAIN_LABELS = [
+    { company: 'Crazy', re: /^[A-Z]{3}\d{9}$/, single: '001', example: '-001、-002…' },
+    { company: '華鑫', re: /^SYD\d{11}$/, single: '1', example: '-1、-2…' }
+  ];
+  function mainLabel(raw) {
+    var t = String(raw == null ? '' : raw).trim().toUpperCase();
+    for (var i = 0; i < MAIN_LABELS.length; i++) {
+      if (MAIN_LABELS[i].re.test(t)) {
+        var L = MAIN_LABELS[i];
+        return { company: L.company, main: t, single: L.single, example: L.example };
+      }
+    }
+    return null;
   }
+  function crazyMain(raw) { var r = mainLabel(raw); return r && r.company === 'Crazy' ? r.main : null; }
 
-  var api = { classify: classify, crazyMain: crazyMain, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
+  var api = { classify: classify, crazyMain: crazyMain, mainLabel: mainLabel, fromText: fromText, refFromText: refFromText, RULES: RULES, COMPANIES: RULES.map(function (r) { return r.company; }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabelRules = api;
 })(this);
