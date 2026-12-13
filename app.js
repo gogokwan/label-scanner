@@ -131,6 +131,7 @@
       // 剛記錄了優先標籤（如 WKY…-001）：5 秒內忽略同一件貨上的其他物流標籤，避免重複計算
       if (source === 'camera' && !r.priority && now - lastPriorityAt < 5000) return true;
       if (r.priority) lastPriorityAt = now;
+      var fixedSingle = r.piece ? dropAutoSingle(r) : false;
       if (codes.has(r.code)) {
         lastOkCode = r.code; lastOkAt = now;
         var idx = codes.get(r.code);
@@ -150,7 +151,8 @@
       }
       addRecord(r.company, r.main, '正常', '', '', r.piece, r.code);
       beep('ok');
-      showResult('ok', '✓ ' + r.company + (r.piece ? '　第 ' + parseInt(r.piece, 10) + ' 件' : ''), r.main);
+      showResult('ok', '✓ ' + r.company + (r.piece ? '　第 ' + parseInt(r.piece, 10) + ' 件' : ''), r.main,
+        fixedSingle ? '<span class="hint">已改正：這張單有多箱，之前的「單箱」記錄已刪除</span>' : '');
       return true;
     }
 
@@ -195,18 +197,20 @@
   // 多箱的單：要掃每一箱的件數標籤；只有 1 箱的單：只有主單標籤，員工確認後記錄為第 1 件
   var mainWatch = null, declinedMains = {}, singleOpen = false;
   function hasPieces(info) {
-    return records.some(function (x) { return x.company === info.company && x.code === info.main && x.status === '正常'; });
+    return records.some(function (x) { return x.company === info.company && x.code === info.main && x.status === '正常' && x.note !== AUTO_NOTE; });
   }
   function onMainLabel(info, source, now) {
     if (singleOpen) return;
     var main = info.main, co = info.company;
+    // 剛記錄了這張單（標籤仍在鏡頭前）：不再重複處理
+    if (source === 'camera' && main === lastOkCode && now - lastOkAt < 4000) { lastOkAt = now; return; }
     if (hasPieces(info)) {
       if (source === 'camera' && lastMsgKey === 'cm|' + main && now - lastMsgAt < 3000) return;
       lastMsgKey = 'cm|' + main; lastMsgAt = now;
       showResult('warn', co + '：這張單已記錄件數標籤，不用掃主單標籤', main);
       return;
     }
-    if (source !== 'camera') { askSingle(info); return; }
+    if (source !== 'camera') { if (info.auto) autoSingle(info); else askSingle(info); return; }
     if (declinedMains[main]) {
       if (lastMsgKey === 'cm|' + main && now - lastMsgAt < 3000) return;
       lastMsgKey = 'cm|' + main; lastMsgAt = now;
@@ -220,7 +224,28 @@
       return;
     }
     mainWatch.last = now;
-    if (now - mainWatch.since >= 1500) askSingle(info);
+    if (now - mainWatch.since >= 1500) { if (info.auto) autoSingle(info); else askSingle(info); }
+  }
+  // 華鑫：沒有件數的條碼 = 只有 1 箱，直接記錄（如之後掃到同一單的件數條碼，會自動刪除這筆）
+  var AUTO_NOTE = '單箱（沒有件數條碼）';
+  function autoSingle(info) {
+    var main = info.main, co = info.company, key = main + '-' + info.single;
+    mainWatch = null;
+    lastOkCode = main; lastOkAt = Date.now();
+    if (codes.has(key)) {
+      var idx = codes.get(key);
+      beep('warn'); showResult('warn', '⚠ 已掃過（第 ' + (idx + 1) + ' 筆，' + records[idx].time + '）', main);
+      return;
+    }
+    addRecord(co, main, '正常', AUTO_NOTE, '', info.single, key);
+    beep('ok'); showResult('ok', '✓ ' + co + '　單箱（1/1）', main);
+  }
+  // 掃到件數條碼時：如果同一單之前被當成單箱自動記錄（其實是多箱單的上方條碼），刪除那筆
+  function dropAutoSingle(r) {
+    var before = records.length;
+    records = records.filter(function (x) { return !(x.company === r.company && x.code === r.main && x.note === AUTO_NOTE); });
+    if (records.length !== before) { persist(); codes = codeIndex(); render(); return true; }
+    return false;
   }
   function askSingle(info) {
     var main = info.main, co = info.company;
@@ -727,7 +752,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v13';
+  var APP_VERSION = 'v14';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
