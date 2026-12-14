@@ -538,7 +538,7 @@
     detailSheet('異常', bad, '沒有異常記錄');
 
     var buf = await wb.xlsx.writeBuffer();
-    var fname = '入貨記錄_' + fmtDate(now) + (batchName ? '_' + safeName(batchName) : '') + '.xlsx';
+    var fname = '入貨記錄_' + fmtDate(now) + '_' + pad(now.getHours()) + '-' + pad(now.getMinutes()) + (batchName ? '_' + safeName(batchName) : '') + '.xlsx';
     var blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     var file;
     try { file = new File([blob], fname, { type: blob.type }); } catch (e) { file = null; }
@@ -752,7 +752,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v15';
+  var APP_VERSION = 'v16';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
