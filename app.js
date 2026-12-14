@@ -149,9 +149,9 @@
         openRefDialog(r.company, r.code, '', scanning);
         return true;
       }
-      addRecord(r.company, r.main, '正常', '', '', r.piece, r.code);
+      addRecord(r.company, r.record || r.main, '正常', '', '', r.piece, r.code);
       beep('ok');
-      showResult('ok', '✓ ' + r.company + (r.piece ? '　第 ' + parseInt(r.piece, 10) + ' 件' : ''), r.main,
+      showResult('ok', '✓ ' + r.company + (r.piece ? '　第 ' + parseInt(r.piece, 10) + ' 件' : ''), r.record || r.main,
         fixedSingle ? '<span class="hint">已改正：這張單有多箱，之前的「單箱」記錄已刪除</span>' : '');
       return true;
     }
@@ -197,7 +197,7 @@
   // 多箱的單：要掃每一箱的件數標籤；只有 1 箱的單：只有主單標籤，員工確認後記錄為第 1 件
   var mainWatch = null, declinedMains = {}, singleOpen = false;
   function hasPieces(info) {
-    return records.some(function (x) { return x.company === info.company && x.code === info.main && x.status === '正常' && x.note !== AUTO_NOTE; });
+    return records.some(function (x) { return x.company === info.company && (x.code === info.main || String(x.code).indexOf(info.main + '-') === 0) && x.status === '正常' && x.note !== AUTO_NOTE; });
   }
   function onMainLabel(info, source, now) {
     if (singleOpen) return;
@@ -752,7 +752,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v14';
+  var APP_VERSION = 'v15';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);

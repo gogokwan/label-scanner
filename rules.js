@@ -32,7 +32,7 @@
       company: '華鑫',
       // 澳洲海派小貨（華鑫）：下方條碼 = 單號 + 件數，例如 TH3193357AU-1（第 1 件）
       priority: 10,
-      pieces: true,   // 記錄時分開：單號 TH3193357AU + 件號 1
+      pieces: true, fullCode: true,   // 單號 TH3193357AU-1（保留 -件數）+ 件號 1
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^TH\d{6,9}AU-\d{1,3}$/);
         return m ? m[0] : null;
@@ -43,7 +43,7 @@
       // 下方條碼：單號 + 件數，例如 SYD26101945530-1（第 1 件）
       // 只有 1 箱的單：上下兩個條碼都是 SYD26101945528（沒有件數）→ 直接記錄為單箱
       priority: 10,
-      pieces: true,
+      pieces: true, fullCode: true,   // 單號 SYD26101945530-1（保留 -件數）+ 件號 1
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^SYD\d{11}-\d{1,3}$/);
         return m ? m[0] : null;
@@ -148,6 +148,7 @@
           var pm = code.match(/^(.*)-(\d+)$/);
           if (pm) { out.main = pm[1]; out.piece = pm[2]; }
         }
+        out.record = RULES[i].fullCode ? code : out.main;   // 單號欄要記錄的內容
         return out;
       }
     }
