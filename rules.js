@@ -22,7 +22,7 @@
       // 第二張標籤：單號 + 件數，例如 WKY611015239-001（第 1 件）
       // priority：同一個畫面有多個條碼時優先記錄這個，並暫時忽略同一件貨上的其他物流標籤
       priority: 10,
-      pieces: true,   // 記錄時分開：單號 WKY611009663 + 件號 003
+      pieces: true, fullCode: true,   // 單號 WKY611009663-003（保留 -件數）+ 件號 003
       extract: function (raw) {
         var m = String(raw).trim().toUpperCase().match(/^[A-Z]{3}\d{9}-\d{3}$/);
         return m ? m[0] : null;
