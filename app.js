@@ -692,7 +692,7 @@
     var code = r.code, now = Date.now();
     if (cartonDlgOpen) return;
     // 剛輸入完這張標籤（仍在鏡頭前）：不再彈出；移開再對準下一箱才會再問
-    if (source === 'camera' && cartonHold && cartonHold.code === code && now - cartonHold.last < 2000) { cartonHold.last = now; return; }
+    if (source === 'camera' && cartonHold && cartonHold.code === code && now - cartonHold.last < 3000) { cartonHold.last = now; return; }
     openCartonDlg(code, '');
   }
   function openCartonDlg(code, why) {
@@ -734,7 +734,9 @@
         if (!tge) $('cam').classList.remove('qr');
         var list = tge ? PASSES_TGE : PASSES_NORMAL;
         var pass = list[passNo++ % list.length];
-        var results = await ZXingWASM.readBarcodes(grab(v, pass.maxW, pass.crop), pass.o);
+        var frame = grab(v, pass.maxW, pass.crop);
+        var results = await ZXingWASM.readBarcodes(frame, pass.o);
+        var gotGood = false;
         if (window.DEBUG_SCAN) console.log('pass', list.indexOf(pass), canvas.width + 'x' + canvas.height, (results || []).map(function (r) { return r.format + ':' + r.text.slice(0, 30); }).join(' | '));
         if (results && results.length) {
           // 一張標籤可能有多個條碼：優先處理符合規則的那個
@@ -743,8 +745,14 @@
           // 同一畫面有多個單號：只記錄優先級最高的（例如 WKY…-001 優先於 Hunter 標籤）
           var top = Math.max.apply(null, good.map(function (t) { return LabelRules.classify(t).priority || 0; }).concat([0]));
           if (top > 0) good = good.filter(function (t) { return (LabelRules.classify(t).priority || 0) === top; });
+          gotGood = good.length > 0;
           if (good.length) good.forEach(function (t) { handleScan(t, 'camera'); });
           else if (texts.length) handleScan(texts[0], 'camera');
+        }
+        // 讀不到：用後備讀取器讀印得不好的條碼（啟順 MF… 標籤的條碼有斷線、油墨擴散）
+        if (!gotGood && pass === PASSES_NORMAL[0] && window.C128Fix && scanning && !paused) {
+          var fx = C128Fix.decode(frame, function (t) { return /^MF\d{6,9}$/.test(t); }, 150);
+          if (fx) handleScan(fx, 'camera');
         }
       } catch (e) { console.error(e); }
       busy = false;
@@ -805,7 +813,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v19';
+  var APP_VERSION = 'v20';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
