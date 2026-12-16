@@ -214,6 +214,23 @@
   </form>
 </dialog>
 
+<!-- 啟順：輸入箱號 -->
+<dialog id="cartonDlg">
+  <form method="dialog">
+    <h3>啟順：輸入箱號</h3>
+    <p>單號：<b id="cartonCode" style="font-size:20px"></b><br><span id="cartonWhy"></span>
+    請看標籤上的 <b>Total</b>，例如 <b>Total :32/51</b> → 箱號 32，總箱數 51。</p>
+    <label for="cartonNo">箱號（第幾箱）</label>
+    <input id="cartonNo" inputmode="numeric" autocomplete="off" placeholder="例如：32">
+    <label for="cartonTotal">總箱數（可不填）</label>
+    <input id="cartonTotal" inputmode="numeric" autocomplete="off" placeholder="例如：51">
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn primary" value="save">記錄</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 確認 -->
 <dialog id="confirmDlg">
   <form method="dialog">

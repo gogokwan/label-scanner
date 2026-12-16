@@ -62,6 +62,16 @@
       }
     },
     {
+      company: '啟順',
+      // 條碼 = Transfer number，例如 MF2610148（同一張單每一箱都一樣）
+      // 箱號只印在標籤上（Total :32/51），App 用文字辨識讀取 → 單號 MF2610148-32
+      ocrCarton: true,
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^MF\d{6,9}$/);
+        return m ? m[0] : null;
+      }
+    },
+    {
       company: 'Amazon FBA',
       // 例如 FBA15GMH6XGPU000001（貨件編號 + U + 箱號，每箱不同）
       extract: function (raw) {
@@ -143,7 +153,7 @@
     for (var i = 0; i < RULES.length; i++) {
       var code = RULES[i].extract(text);
       if (code) {
-        var out = { ok: true, company: RULES[i].company, code: code, main: code, piece: '', needsRef: !!RULES[i].needsRef, priority: RULES[i].priority || 0 };
+        var out = { ok: true, company: RULES[i].company, code: code, main: code, piece: '', needsRef: !!RULES[i].needsRef, ocrCarton: !!RULES[i].ocrCarton, priority: RULES[i].priority || 0 };
         if (RULES[i].pieces) {
           var pm = code.match(/^(.*)-(\d+)$/);
           if (pm) { out.main = pm[1]; out.piece = pm[2]; }

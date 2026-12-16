@@ -123,6 +123,8 @@
     var r = LabelRules.classify(raw);
 
     if (r.ok) {
+      // 啟順：同一張單每箱條碼一樣，要讀標籤上的箱號
+      if (r.ocrCarton) { onCartonLabel(r, source); return true; }
       // 同一個條碼仍在鏡頭前：不重複提示
       if (r.code === lastOkCode && now - lastOkAt < 4000 && source === 'camera') {
         lastOkAt = now; if (r.priority) lastPriorityAt = now;   // 仍在鏡頭前：延長時間
@@ -662,6 +664,130 @@
   ];
   var passNo = 0;
 
+  // ---------- 啟順：讀取標籤上的箱號（Total :32/51） ----------
+  var frameResults = null, cartonJob = null, ocrPromise = null, cartonDlgOpen = false;
+  var OCR_FILES = ['vendor/ocr/tesseract.min.js', 'vendor/ocr/worker.min.js', 'vendor/ocr/eng.traineddata.gz',
+    'vendor/ocr/tesseract-core-simd-lstm.wasm.js', 'vendor/ocr/tesseract-core-lstm.wasm.js'];
+  function loadScript(src) {
+    return new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = bad; document.head.appendChild(s); });
+  }
+  function getOcr() {
+    if (!ocrPromise) {
+      ocrPromise = (window.Tesseract ? Promise.resolve() : loadScript('vendor/ocr/tesseract.min.js')).then(function () {
+        var base = new URL('vendor/ocr/', location.href).href;
+        return Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base.replace(/\/$/, ''), gzip: true, workerBlobURL: false });
+      }).then(function (w) { return w.setParameters({ tessedit_pageseg_mode: '11' }).then(function () { return w; }); });
+      ocrPromise.catch(function (e) { console.error('OCR', e); ocrPromise = null; });
+    }
+    return ocrPromise;
+  }
+  // 有網絡時先下載文字辨識檔案（存入離線快取），之後沒有網絡也可以用
+  setTimeout(function () {
+    if (navigator.onLine === false) return;
+    OCR_FILES.forEach(function (f) { fetch(f).catch(function () {}); });
+  }, 4000);
+
+  // 按條碼方向把畫面轉正（文字和條碼同一方向），縮到適合辨識的大小
+  function uprightFrame(pos, extraDeg) {
+    var L = { x: (pos.topLeft.x + pos.bottomLeft.x) / 2, y: (pos.topLeft.y + pos.bottomLeft.y) / 2 };
+    var R = { x: (pos.topRight.x + pos.bottomRight.x) / 2, y: (pos.topRight.y + pos.bottomRight.y) / 2 };
+    var th = Math.atan2(R.y - L.y, R.x - L.x) + (extraDeg || 0) * Math.PI / 180;   // 拍攝角度令文字略斜：每次嘗試稍為轉多少少
+    var w = canvas.width, h = canvas.height, c = Math.abs(Math.cos(th)), s = Math.abs(Math.sin(th));
+    var bw = w * c + h * s, bh = w * s + h * c;
+    // 條碼在轉正後畫面的位置：只取條碼以下的部分（Total 在條碼下面），文字可以保持較大
+    var mx = (L.x + R.x) / 2 - w / 2, my = (L.y + R.y) / 2 - h / 2;
+    var y0 = Math.max(0, Math.sin(-th) * mx + Math.cos(-th) * my + bh / 2 - 0.08 * bh);
+    var ch = bh - y0, sc = Math.min(1, 1600 / Math.max(bw, ch));
+    var out = document.createElement('canvas');
+    out.width = Math.round(bw * sc); out.height = Math.round(ch * sc);
+    var o = out.getContext('2d');
+    o.fillStyle = '#fff'; o.fillRect(0, 0, out.width, out.height);
+    o.scale(sc, sc); o.translate(bw / 2, bh / 2 - y0); o.rotate(-th);
+    o.drawImage(canvas, -w / 2, -h / 2);
+    return out;
+  }
+  function parseCarton(text) {
+    var m = String(text).match(/T\s*[o0O]\s*t\s*a\s*[l1I|]\s*[:;.,]?\s*(\d{1,3})\s*[\/|]\s*(\d{1,3})/i);
+    if (!m) return null;
+    var n = parseInt(m[1], 10), t = parseInt(m[2], 10);
+    if (!(n >= 1 && t >= 1 && n <= t)) return null;
+    return { n: n, t: t };
+  }
+  function knownTotal(code) {
+    for (var i = records.length - 1; i >= 0; i--) {
+      var x = records[i];
+      if (x.company === '啟順' && x.status === '正常' && String(x.code).indexOf(code + '-') === 0) {
+        var m = String(x.note).match(/\/(\d+)/); if (m) return parseInt(m[1], 10);
+      }
+    }
+    return 0;
+  }
+  function saveCarton(code, n, t, how) {
+    var key = code + '-' + n, now = Date.now();
+    cartonHold = { code: code, last: now };
+    lastOkCode = key; lastOkAt = now;
+    if (codes.has(key)) {
+      var idx = codes.get(key);
+      // 剛記錄（標籤仍在鏡頭前）：不再提示
+      if (how === 'ocr' && cartonDone[key] && now - cartonDone[key] < 10000) { cartonDone[key] = now; return; }
+      cartonDone[key] = now;
+      beep('warn'); showResult('warn', '⚠ 已掃過（第 ' + (idx + 1) + ' 筆，' + records[idx].time + '）', key);
+      return;
+    }
+    cartonDone[key] = now;
+    addRecord('啟順', key, '正常', n + '/' + (t || '?') + (how === 'manual' ? '（手動輸入箱號）' : ''), '', String(n), key);
+    beep('ok'); showResult('ok', '✓ 啟順　第 ' + n + ' 件' + (t ? '（共 ' + t + ' 件）' : ''), key);
+  }
+  var cartonDone = {}, cartonHold = null;
+  function onCartonLabel(r, source) {
+    var code = r.code;
+    if (source !== 'camera') { openCartonDlg(code, ''); return; }
+    if (cartonDlgOpen) return;
+    // 剛讀完這張標籤（仍在鏡頭前）：不再重複讀取；移開再對準下一箱才會讀
+    var now = Date.now();
+    if (cartonHold && cartonHold.code === code && now - cartonHold.last < 1500) { cartonHold.last = now; return; }
+    if (cartonJob && cartonJob.running) return;
+    if (!cartonJob || cartonJob.code !== code || Date.now() - cartonJob.last > 6000) cartonJob = { code: code, tries: 0, last: 0 };
+    var pos = null;
+    (frameResults || []).forEach(function (x) { if (x.text && x.text.trim().toUpperCase() === code) pos = x.position; });
+    if (!pos) return;
+    var img = uprightFrame(pos, [0, 7, -7, 0, 4, -4][cartonJob.tries % 6]); if (window.DEBUG_SCAN) window.__ocrImg = img.toDataURL('image/jpeg', 0.8);
+    var job = cartonJob; job.running = true; job.last = Date.now();
+    if (!job.tries) showResult('', '啟順 ' + code, '讀取箱號中…（請保持整張標籤在鏡頭內）');
+    getOcr().then(function (w) { return w.recognize(img); }).then(function (res) {
+      job.running = false; job.last = Date.now();
+      var c = parseCarton(res.data.text), kt = knownTotal(code);
+      if (window.DEBUG_SCAN) console.log('OCR', JSON.stringify(res.data.text), c);
+      if (c && kt && c.t !== kt) c = null;   // 總箱數跟同一張單之前的記錄不同：可能讀錯
+      if (c) { job.tries = 0; saveCarton(code, c.n, c.t, 'ocr'); return; }
+      job.tries++;
+      if (job.tries >= 6) { job.tries = 0; openCartonDlg(code, '看不清楚箱號'); }
+      else showResult('', '啟順 ' + code, '讀取箱號中…（第 ' + (job.tries + 1) + ' 次，請保持整張標籤在鏡頭內）');
+    }).catch(function (e) {
+      console.error(e); job.running = false; job.tries = 0;
+      openCartonDlg(code, '文字辨識未能啟動（第一次使用需要網絡）');
+    });
+  }
+  function openCartonDlg(code, why) {
+    cartonDlgOpen = true; paused = true;
+    beep('warn');
+    $('cartonCode').textContent = code;
+    $('cartonWhy').textContent = why ? why + '，請手動輸入。' : '';
+    $('cartonNo').value = '';
+    var kt = knownTotal(code); $('cartonTotal').value = kt ? String(kt) : '';
+    var d = $('cartonDlg');
+    d.onclose = function () {
+      cartonDlgOpen = false; paused = false;
+      if (cartonJob) cartonJob.last = Date.now();
+      if (d.returnValue !== 'save') { showResult('', '已取消', code); return; }
+      var n = parseInt($('cartonNo').value, 10), t = parseInt($('cartonTotal').value, 10) || 0;
+      if (!(n >= 1) || (t && n > t)) { beep('bad'); showResult('bad', '箱號不正確', code); return; }
+      saveCarton(code, n, t, 'manual');
+    };
+    d.returnValue = ''; d.showModal();
+    setTimeout(function () { $('cartonNo').focus(); }, 50);
+  }
+
   function grab(v, maxW, crop) {
     var vw = v.videoWidth, vh = v.videoHeight;
     var sw = vw * crop, sh = vh * crop, sx = (vw - sw) / 2, sy = (vh - sh) / 2;
@@ -690,6 +816,7 @@
           // 同一畫面有多個單號：只記錄優先級最高的（例如 WKY…-001 優先於 Hunter 標籤）
           var top = Math.max.apply(null, good.map(function (t) { return LabelRules.classify(t).priority || 0; }).concat([0]));
           if (top > 0) good = good.filter(function (t) { return (LabelRules.classify(t).priority || 0) === top; });
+          frameResults = results;   // 給啟順文字辨識用（條碼位置）
           if (good.length) good.forEach(function (t) { handleScan(t, 'camera'); });
           else if (texts.length) handleScan(texts[0], 'camera');
         }
@@ -752,7 +879,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v17';
+  var APP_VERSION = 'v18';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
