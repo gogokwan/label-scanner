@@ -749,9 +749,11 @@
           if (good.length) good.forEach(function (t) { handleScan(t, 'camera'); });
           else if (texts.length) handleScan(texts[0], 'camera');
         }
-        // 讀不到：用後備讀取器讀印得不好的條碼（啟順 MF… 標籤的條碼有斷線、油墨擴散）
+        // 讀不到：用後備讀取器讀印得不好的條碼（斷線、油墨擴散），所有標籤適用
+        // 只接受符合物流公司規則的號碼；先找有件數 / 正確的單號，找不到才找主單條碼
         if (!gotGood && pass === PASSES_NORMAL[0] && window.C128Fix && scanning && !paused) {
-          var fx = C128Fix.decode(frame, function (t) { return /^MF\d{6,9}$/.test(t); }, 150);
+          var fx = C128Fix.decode(frame, function (t) { return LabelRules.classify(t).ok; }, 150) ||
+                   C128Fix.decode(frame, function (t) { return !!LabelRules.mainLabel(t); }, 80);
           if (fx) handleScan(fx, 'camera');
         }
       } catch (e) { console.error(e); }
@@ -813,7 +815,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v20';
+  var APP_VERSION = 'v21';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);

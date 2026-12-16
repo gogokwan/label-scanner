@@ -63,11 +63,11 @@
     },
     {
       company: '啟順',
-      // 條碼 = Transfer number，例如 MF2610148（同一張單每一箱都一樣）
+      // 條碼 = Transfer number，例如 MF2610148、QS261029（同一張單每一箱都一樣）
       // 箱號只印在標籤上（Total :32/51），掃描後請員工輸入箱號 → 單號 MF2610148-32
       ocrCarton: true,
       extract: function (raw) {
-        var m = String(raw).trim().toUpperCase().match(/^MF\d{6,9}$/);
+        var m = String(raw).trim().toUpperCase().match(/^(MF|QS)\d{6,9}$/);
         return m ? m[0] : null;
       }
     },
