@@ -63,6 +63,15 @@
     },
     {
       company: '啟順',
+      // 有些標籤的條碼 = Transfer number + 3 位箱號，例如 MF2610212003（第 3 箱）→ 單號 MF2610212-3，直接記錄
+      pieces: true, fullCode: true,
+      extract: function (raw) {
+        var m = String(raw).trim().toUpperCase().match(/^(MF\d{7}|QS\d{6})(\d{3})$/);
+        return m && parseInt(m[2], 10) > 0 ? m[1] + '-' + parseInt(m[2], 10) : null;
+      }
+    },
+    {
+      company: '啟順',
       // 條碼 = Transfer number，例如 MF2610148、QS261029（同一張單每一箱都一樣）
       // 箱號只印在標籤上（Total :32/51），掃描後請員工輸入箱號 → 單號 MF2610148-32
       ocrCarton: true,

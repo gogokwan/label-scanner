@@ -815,7 +815,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v21';
+  var APP_VERSION = 'v22';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
