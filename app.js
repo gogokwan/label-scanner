@@ -123,7 +123,7 @@
     var r = LabelRules.classify(raw);
 
     if (r.ok) {
-      // 啟順：同一張單每箱條碼一樣，請員工輸入箱號
+      // 啟順：條碼沒有箱號（每箱一樣），按掃描次數記錄
       if (r.ocrCarton) { onCartonLabel(r, source); return true; }
       // 同一個條碼仍在鏡頭前：不重複提示
       if (r.code === lastOkCode && now - lastOkAt < 4000 && source === 'camera') {
@@ -688,12 +688,25 @@
     beep('ok'); showResult('ok', '✓ 啟順　第 ' + n + ' 件' + (t ? '（共 ' + t + ' 件）' : ''), key);
   }
   var cartonHold = null;
+  // 條碼沒有箱號：不用問，按掃描次數記錄（第 1 次 = -1，第 2 次 = -2 …）
+  var COUNT_NOTE = '按掃描次數';
   function onCartonLabel(r, source) {
     var code = r.code, now = Date.now();
-    if (cartonDlgOpen) return;
-    // 剛輸入完這張標籤（仍在鏡頭前）：不再彈出；移開再對準下一箱才會再問
-    if (source === 'camera' && cartonHold && cartonHold.code === code && now - cartonHold.last < 3000) { cartonHold.last = now; return; }
-    openCartonDlg(code, '');
+    // 同一張標籤仍在鏡頭前：不重複計算；移開再對準下一箱才會再計
+    if (source === 'camera' && cartonHold && cartonHold.code === code && now - cartonHold.last < 2500) { cartonHold.last = now; return; }
+    var n = 0;
+    records.forEach(function (x) {
+      if (x.company === '啟順' && x.status === '正常' && String(x.code).indexOf(code + '-') === 0) {
+        var k = parseInt(String(x.code).slice(code.length + 1), 10); if (k > n) n = k;
+      }
+    });
+    n++;
+    var key = code + '-' + n;
+    cartonHold = { code: code, last: now };
+    lastOkCode = key; lastOkAt = now;
+    addRecord('啟順', key, '正常', COUNT_NOTE, '', String(n), key);
+    beep('ok'); showResult('ok', '✓ 啟順　第 ' + n + ' 次掃描', key,
+      '<span class="hint">條碼沒有箱號，按掃描次數記錄；掃錯可在下面記錄按 × 刪除</span>');
   }
   function openCartonDlg(code, why) {
     cartonDlgOpen = true; paused = true;
@@ -815,7 +828,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v22';
+  var APP_VERSION = 'v23';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
