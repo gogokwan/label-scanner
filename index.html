@@ -76,6 +76,10 @@
   dialog .row { margin-top: 16px; }
   dialog p { margin: 6px 0; line-height: 1.5; }
   .hint { font-size: 13px; color: var(--muted); }
+  .sync { margin-top: 10px; padding: 8px 12px; border-radius: 10px; font-size: 15px; font-weight: 600; }
+  .sync.ok { background: #ecfdf5; color: #047857; }
+  .sync.wait { background: #eff6ff; color: #1d4ed8; }
+  .sync.err { background: #fef3c7; color: #92400e; }
   .wedgebar { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: #ecfdf5; border: 2px solid #10b981; font-size: 16px; position: relative; }
   .wedgebar.off { background: #fef3c7; border-color: #f59e0b; }
   #wedgeInput { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
@@ -127,6 +131,7 @@
       <div class="bad"><div class="n" id="statBad">0</div><div class="l">異常</div></div>
     </div>
     <div class="chips" id="companyChips"></div>
+    <div class="sync" id="syncState" hidden></div>
   </section>
 
   <section class="row">

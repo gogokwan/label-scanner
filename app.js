@@ -111,9 +111,73 @@
     records.push(rec);
     if (!persist()) { records.pop(); return null; }
     if (status === '正常') codes.set(rec.key, records.length - 1);
+    syncQueueAdd(rec);
     render();
     return rec;
   }
+
+  // ---------- 自動上傳到 Google 試算表 ----------
+  // 設定方法：在手機打開 App 連結 #sync=<上傳網址>&key=<密碼>（只需一次，之後會記住）
+  var KEY_OUTBOX = 'labelScanner.outbox.v1';
+  var outbox = load(KEY_OUTBOX, { add: {}, del: [] });
+  if (!outbox.add) outbox.add = {}; if (!outbox.del) outbox.del = [];
+  function readSyncLink() {
+    var m = location.hash.match(/sync=([^&]+)&key=([^&]+)/);
+    if (!m) return;
+    settings.syncUrl = decodeURIComponent(m[1]); settings.syncKey = decodeURIComponent(m[2]);
+    save(KEY_SETTINGS, settings);
+    // 已設定之前的記錄也上傳
+    records.forEach(function (r) { outbox.add[r.id] = r; });
+    save(KEY_OUTBOX, outbox);
+    history.replaceState(null, '', location.pathname);
+    setTimeout(function () { toast('已設定自動上傳到 Google 試算表'); syncSoon(); }, 800);
+  }
+  readSyncLink();
+  window.addEventListener('hashchange', readSyncLink);
+  function syncQueueAdd(rec) {
+    if (!settings.syncUrl) return;
+    outbox.add[rec.id] = rec; save(KEY_OUTBOX, outbox); syncSoon();
+  }
+  function syncQueueDel(ids) {
+    if (!settings.syncUrl) return;
+    ids.forEach(function (id) {
+      if (outbox.add[id]) delete outbox.add[id]; else outbox.del.push(id);
+    });
+    save(KEY_OUTBOX, outbox); syncSoon();
+  }
+  var syncBusy = false, syncTimer = null, syncErr = '';
+  function syncSoon() { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 800); syncUi(); }
+  function syncPending() { return Object.keys(outbox.add).length + outbox.del.length; }
+  function syncUi() {
+    var el = $('syncState'); if (!el) return;
+    if (!settings.syncUrl) { el.hidden = true; return; }
+    el.hidden = false;
+    var n = syncPending();
+    el.className = 'sync ' + (n ? (syncErr ? 'err' : 'wait') : 'ok');
+    el.textContent = n ? ('☁️ 待上傳 ' + n + ' 筆' + (syncErr ? '（' + syncErr + '）' : '…')) : '☁️ 已全部上傳到 Google 試算表';
+  }
+  function syncNow() {
+    if (!settings.syncUrl || syncBusy) return;
+    var ids = Object.keys(outbox.add).slice(0, 200), dels = outbox.del.slice(0, 200);
+    if (!ids.length && !dels.length) { syncErr = ''; syncUi(); return; }
+    if (navigator.onLine === false) { syncErr = '沒有網絡'; syncUi(); return; }
+    syncBusy = true;
+    var body = JSON.stringify({ key: settings.syncKey, device: settings.operator || '',
+      add: ids.map(function (id) { return outbox.add[id]; }), del: dels });
+    fetch(settings.syncUrl, { method: 'POST', body: body, redirect: 'follow' })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res || !res.ok) throw new Error(res && res.error || '上傳失敗');
+        (res.done || []).forEach(function (id) { delete outbox.add[id]; });
+        outbox.del = outbox.del.filter(function (id) { return dels.indexOf(id) < 0; });
+        save(KEY_OUTBOX, outbox); syncErr = '';
+      })
+      .catch(function (e) { syncErr = navigator.onLine === false ? '沒有網絡' : '稍後重試'; console.warn('sync', e); })
+      .then(function () { syncBusy = false; syncUi(); if (syncPending() && !syncErr) syncSoon(); });
+  }
+  setInterval(syncNow, 15000);
+  window.addEventListener('online', syncSoon);
+  setTimeout(syncSoon, 1500);
 
   var lastPriorityAt = 0;
   var lastOkCode = '', lastOkAt = 0, lastMsgKey = '', lastMsgAt = 0;
@@ -244,9 +308,9 @@
   }
   // 掃到件數條碼時：如果同一單之前被當成單箱自動記錄（其實是多箱單的上方條碼），刪除那筆
   function dropAutoSingle(r) {
-    var before = records.length;
-    records = records.filter(function (x) { return !(x.company === r.company && x.code === r.main && x.note === AUTO_NOTE); });
-    if (records.length !== before) { persist(); codes = codeIndex(); render(); return true; }
+    var gone = records.filter(function (x) { return x.company === r.company && x.code === r.main && x.note === AUTO_NOTE; });
+    records = records.filter(function (x) { return gone.indexOf(x) < 0; });
+    if (gone.length) { persist(); codes = codeIndex(); syncQueueDel(gone.map(function (x) { return x.id; })); render(); return true; }
     return false;
   }
   function askSingle(info) {
@@ -312,7 +376,7 @@
     if (!rec) return;
     confirmBox('刪除記錄', '刪除「' + rec.code + '」？', function () {
       records = records.filter(function (r) { return r.id !== rec.id; });
-      persist(); codes = codeIndex(); render(); toast('已刪除');
+      persist(); codes = codeIndex(); syncQueueDel([rec.id]); render(); toast('已刪除');
     });
   });
 
@@ -935,7 +999,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v25';
+  var APP_VERSION = 'v26';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
