@@ -76,6 +76,10 @@
   dialog .row { margin-top: 16px; }
   dialog p { margin: 6px 0; line-height: 1.5; }
   .hint { font-size: 13px; color: var(--muted); }
+  .wedgebar { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: #ecfdf5; border: 2px solid #10b981; font-size: 16px; position: relative; }
+  .wedgebar.off { background: #fef3c7; border-color: #f59e0b; }
+  #wedgeInput { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
+  #wedgeBtn.on { background: #10b981; color: #fff; }
   .detect { margin-top: 8px; font-size: 14px; font-weight: 600; }
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #111827; color: #fff;
     padding: 10px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
@@ -102,6 +106,12 @@
       <button class="btn primary" id="scanBtn">開始掃描</button>
       <button class="btn small" id="zoomBtn" hidden>🔍 1x</button>
       <button class="btn small" id="torchBtn" hidden>🔦 電筒</button>
+      <button class="btn small" id="wedgeBtn">🔫 掃描槍</button>
+    </div>
+    <div class="wedgebar" id="wedgeBar" hidden>
+      <b>🔫 掃描槍模式</b>：按手機側邊的掃描掣掃描條碼<br>
+      <span id="wedgeState" class="hint">等待掃描…</span>
+      <input id="wedgeInput" inputmode="none" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="掃描槍輸入">
     </div>
   </section>
 

@@ -563,6 +563,69 @@
 
   // ---------- 相機掃描 ----------
   var stream = null, track = null, scanning = false, busy = false, torchOn = false, paused = false;
+
+  // ---------- 掃描槍模式（手機內置掃描頭 / 藍牙掃描槍，鍵盤輸出 + Enter） ----------
+  var wedgeBuf = '', wedgeTimer = null;
+  function wedgeSetUi() {
+    var on = !!settings.wedge;
+    $('wedgeBtn').classList.toggle('on', on);
+    $('wedgeBtn').textContent = on ? '🔫 掃描槍：開' : '🔫 掃描槍';
+    $('wedgeBar').hidden = !on;
+    if (on) wedgeFocus();
+  }
+  function dialogOpen() { return !!document.querySelector('dialog[open]'); }
+  function wedgeFocus() {
+    if (!settings.wedge || dialogOpen()) return;
+    var a = document.activeElement;
+    if (a && a !== document.body && a.id !== 'wedgeInput' && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    try { $('wedgeInput').focus({ preventScroll: true }); } catch (e) { $('wedgeInput').focus(); }
+  }
+  function wedgeSubmit(text) {
+    text = String(text || '').replace(/[\r\n\t]/g, '').trim();
+    $('wedgeInput').value = ''; wedgeBuf = '';
+    if (text.length < 4 || dialogOpen()) return;
+    $('wedgeState').textContent = '最後掃描：' + text;
+    handleScan(text, 'scanner');
+  }
+  $('wedgeBtn').onclick = function () {
+    settings.wedge = !settings.wedge; save(KEY_SETTINGS, settings); wedgeSetUi();
+    toast(settings.wedge ? '已開啟掃描槍模式：按掃描掣即可' : '已關閉掃描槍模式');
+  };
+  // 掃描頭把號碼「打字」到輸入框，最後加 Enter
+  $('wedgeInput').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Tab') { e.preventDefault(); wedgeSubmit($('wedgeInput').value); }
+  });
+  // 沒有 Enter 結尾的掃描頭：停止輸入 300ms 後自動處理
+  $('wedgeInput').addEventListener('input', function () {
+    clearTimeout(wedgeTimer);
+    var v = $('wedgeInput').value;
+    if (/[\r\n]/.test(v)) { wedgeSubmit(v); return; }
+    wedgeTimer = setTimeout(function () { if ($('wedgeInput').value) wedgeSubmit($('wedgeInput').value); }, 300);
+  });
+  $('wedgeInput').addEventListener('focus', function () { $('wedgeBar').classList.remove('off'); $('wedgeState').textContent = $('wedgeState').textContent.replace('⚠ 請點一下這裡，再按掃描掣', '等待掃描…'); });
+  $('wedgeInput').addEventListener('blur', function () {
+    setTimeout(function () {
+      if (!settings.wedge) return;
+      wedgeFocus();
+      if (document.activeElement !== $('wedgeInput')) { $('wedgeBar').classList.add('off'); $('wedgeState').textContent = '⚠ 請點一下這裡，再按掃描掣'; }
+    }, 200);
+  });
+  $('wedgeBar').addEventListener('click', wedgeFocus);
+  // 輸入框沒有焦點時（例如藍牙掃描槍）：直接收鍵盤輸入
+  document.addEventListener('keydown', function (e) {
+    if (!settings.wedge || dialogOpen()) return;
+    var a = document.activeElement;
+    if (a && a.id === 'wedgeInput') return;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    if (e.key === 'Enter') { if (wedgeBuf) { e.preventDefault(); wedgeSubmit(wedgeBuf); } return; }
+    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      wedgeBuf += e.key; clearTimeout(wedgeTimer);
+      wedgeTimer = setTimeout(function () { if (wedgeBuf) wedgeSubmit(wedgeBuf); }, 300);
+    }
+  });
+  // 對話框關閉後回到掃描槍輸入
+  document.addEventListener('close', function () { setTimeout(wedgeFocus, 100); }, true);
+  setTimeout(wedgeSetUi, 0);
   var canvas = document.createElement('canvas');
   var ctx = canvas.getContext('2d', { willReadFrequently: true });
   var readerReady = null;
@@ -828,7 +891,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v23';
+  var APP_VERSION = 'v24';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
