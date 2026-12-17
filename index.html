@@ -241,6 +241,20 @@
   </form>
 </dialog>
 
+<!-- 匯出方式（有些手機不支援分享 / 下載，提供幾種方法） -->
+<dialog id="saveDlg">
+  <h3>Excel 已準備好</h3>
+  <p><b id="saveName" style="word-break:break-all"></b><br><span class="hint">如果其中一個方法不行，請試下一個。</span></p>
+  <div style="display:grid;gap:10px">
+    <button type="button" class="btn dark" id="saveShare">📤 分享（WhatsApp / 微信 / 電郵…）</button>
+    <button type="button" class="btn" id="saveDl">⬇️ 下載到手機</button>
+    <button type="button" class="btn" id="saveDl2">⬇️ 下載（方法二，舊手機 / 國產手機）</button>
+    <button type="button" class="btn" id="saveCopy">📋 複製為文字（可貼到微信 / 電郵 / Excel）</button>
+    <button type="button" class="btn" id="saveClose">關閉</button>
+  </div>
+  <p class="hint" id="saveMsg" style="margin-top:10px"></p>
+</dialog>
+
 <!-- 確認 -->
 <dialog id="confirmDlg">
   <form method="dialog">

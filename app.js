@@ -545,20 +545,64 @@
     var file;
     try { file = new File([blob], fname, { type: blob.type }); } catch (e) { file = null; }
 
-    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    showSaveDlg(blob, file, fname, rows);
+  }
+
+  // 匯出方式：分享 / 下載 / 下載方法二（data URL）/ 複製為文字
+  function showSaveDlg(blob, file, fname, rows) {
+    var d = $('saveDlg'), msg = $('saveMsg');
+    $('saveName').textContent = fname; msg.textContent = '';
+    var canShare = !!(file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] }));
+    $('saveShare').hidden = !canShare;
+    $('saveShare').onclick = function () {
+      navigator.share({ files: [file], title: fname }).then(function () {
+        msg.textContent = '✓ 已分享'; toast('已匯出 ' + rows.length + ' 筆');
+      }).catch(function (e) { if (!e || e.name !== 'AbortError') msg.textContent = '分享失敗：' + (e && e.message || e) + '，請試「下載」。'; });
+    };
+    $('saveDl').onclick = function () {
       try {
-        await navigator.share({ files: [file], title: fname });
-        toast('已匯出 ' + rows.length + ' 筆');
-        return;
-      } catch (e) {
-        if (e && e.name === 'AbortError') return; // 使用者取消分享
-      }
-    }
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = fname;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
-    toast('已下載 ' + fname);
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = fname;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+        msg.textContent = '已開始下載。請在通知欄或「檔案管理 → Download」找 ' + fname + '。沒有下載到請試「方法二」。';
+      } catch (e) { msg.textContent = '下載失敗：' + e.message + '，請試「方法二」。'; }
+    };
+    $('saveDl2').onclick = function () {
+      var r = new FileReader();
+      r.onload = function () {
+        try {
+          var a = document.createElement('a');
+          a.href = r.result; a.download = fname; a.target = '_blank';
+          document.body.appendChild(a); a.click(); a.remove();
+          msg.textContent = '已用方法二下載。如果打開了一個新頁面，請在該頁按「下載」或長按選擇「儲存」。';
+        } catch (e) { msg.textContent = '方法二失敗：' + e.message + '，請試「複製為文字」。'; }
+      };
+      r.readAsDataURL(blob);
+    };
+    $('saveCopy').onclick = function () {
+      var head = ['序號', '日期', '時間', '物流公司', '單號', '件號', '狀態', '批次', '掃描人員', '備註'];
+      var lines = [head.join('\t')];
+      rows.forEach(function (x, k) {
+        lines.push([k + 1, x.date, x.time, x.company, x.code, x.piece || '', x.status, x.batch, x.operator, x.note || ''].map(function (v) {
+          return String(v == null ? '' : v).replace(/[\t\r\n]/g, ' ');
+        }).join('\t'));
+      });
+      var text = lines.join('\n');
+      var done = function () { msg.textContent = '✓ 已複製 ' + rows.length + ' 筆。可以直接貼到微信 / 電郵，或貼到 Excel 會自動分欄。'; };
+      var fallback = function () {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+        d.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+        var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+        ta.remove();
+        if (ok) done(); else msg.textContent = '這部手機不允許自動複製。';
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+      else fallback();
+    };
+    $('saveClose').onclick = function () { d.close(); };
+    d.showModal();
   }
 
   // ---------- 相機掃描 ----------
@@ -891,7 +935,7 @@
   }
 
   // ---------- 啟動 ----------
-  var APP_VERSION = 'v24';
+  var APP_VERSION = 'v25';
   $('verTag').textContent = APP_VERSION;
   render();
   if (!settings.operator) setTimeout(openSettings, 300);
