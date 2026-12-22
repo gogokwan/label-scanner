@@ -1,7 +1,7 @@
 // 離線快取：更新 App 時把版本號 +1
-const CACHE = 'wms-test-v4';
+const CACHE = 'wms-test-v5';
 const FILES = [
-  './', './index.html', './app.js', './rules.js', './c128fix.js', './manifest.webmanifest',
+  './', './index.html', './app.js', './rules.js', './core.js', './vendor/db.js', './c128fix.js', './manifest.webmanifest',
   '../vendor/zxing-reader.js', '../vendor/zxing_reader.wasm', '../vendor/exceljs.min.js',
   '../icons/icon-192.png', '../icons/icon-512.png'
 ];

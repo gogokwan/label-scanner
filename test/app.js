@@ -1,15 +1,16 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v4';
+  var APP_VERSION = '測試 v5';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
-  var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', state: 'wmsTest.state.v1' };
+  var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', docs: 'wmsTest.docs.v5', shared: 'wmsTest.shared.v5' };
   function load(key, fallback) {
     try { var v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; }
   }
   function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } }
   var settings = load(K.settings, {}); if (!settings.batch) settings.batch = '第1批';
   var queue = load(K.queue, []), hist = load(K.hist, []);
-  var db = load(K.state, null) || { cartons: [], groups: [], totals: null, settings: {}, imports: [], exceptions: [] };
+  var store = load(K.docs, null) || { docs: {}, last: { c: 0, g: 0 } };   // 資料庫內容的副本，只用來顯示
+  var db = Object.assign({ cartons: [], groups: [], totals: null, settings: {}, imports: [], exceptions: [], folder: '' }, load(K.shared, {}));
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
 
   // ---------- 工具 ----------
@@ -97,9 +98,10 @@
   }
   var cartons = new Map(), known = new Set();
   function indexDb() {
+    var v = WmsCore.view(store.docs, Date.now()); db.cartons = v.cartons; db.groups = v.groups; db.totals = v.totals;
     cartons = new Map(); known = new Set();
     db.cartons.forEach(function (a) { var o = unpack(a); cartons.set(o.key, o); addKnown(o); });
-    db.groups.forEach(function (g) { known.add(canon(g.code)); });
+    db.groups.forEach(function (g) { known.add(canon(g.code)); if (g.alias) known.add(canon(g.alias)); });
   }
   function addKnown(o) { known.add(canon(o.key)); if (o.alias) known.add(canon(o.alias)); }
   indexDb();
@@ -116,11 +118,11 @@
     if (!url || key.length !== 40) { history.replaceState(null, '', location.pathname); setTimeout(function () { beep('bad'); showResult('bad', '設定連結不完整', '', '請重新掃描 QR code，或完整複製連結再打開。'); }, 300); return; }
     settings.url = url; settings.key = key.toLowerCase(); save(K.settings, settings);
     history.replaceState(null, '', location.pathname);
-    setTimeout(function () { toast('已連接測試試算表'); refresh(); pump(); }, 300);
+    settings.fb = null; if (link) { link.close(); link = null; } setTimeout(function () { refresh(); pump(); }, 300);
   }
   window.addEventListener('hashchange', readSyncLink);
   function post(body, ms) {
-    if (!settings.url) return Promise.reject(new Error('未連接試算表'));
+    if (!settings.url) return Promise.reject(new Error('未連接'));
     body.key = settings.key;
     var ac = new AbortController(), t = setTimeout(function () { ac.abort(); }, ms || 40000);
     return fetch(settings.url, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', signal: ac.signal })
@@ -129,7 +131,35 @@
       .finally(function () { clearTimeout(t); });
   }
 
-  // ---------- 掃描送出（一個一個按次序，由試算表決定結果） ----------
+  // ---------- 資料庫連線（狀態由資料庫決定，試算表是副本） ----------
+  var link = null, linking = null;
+  function getLink() {
+    if (link) return Promise.resolve(link);
+    return linking || (linking = (settings.fb ? Promise.resolve() : post({ op: 'config' }).then(function (r) {
+      settings.fb = r.firebase; save(K.settings, settings); db.folder = r.folder || ''; saveShared(); toast('已連接測試資料庫');
+    })).then(function () {
+      return (link = WmsDb.open(settings.fb, settings.key, WmsCore, {
+        docs: function (docs, last) { Object.assign(store.docs, docs); store.last = last; changed(); },
+        exceptions: function (l) { db.exceptions = l.map(function (d) { var v = JSON.parse(d); return { at: v[0], content: v[1], reason: v[2], by: v[4] }; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; }); saveShared(); changed(); },
+        shared: function (id, v) { db[id] = v; saveShared(); changed(); },
+        error: function (e) { console.warn(e); if (e.code === 'permission-denied') toast('密碼不正確，請重新打開設定連結'); }
+      }, { last: store.last, set: db.settings }));
+    }).finally(function () { linking = null; }));
+  }
+  function saveShared() { save(K.shared, { settings: db.settings, imports: db.imports, exceptions: db.exceptions, folder: db.folder }); }
+  var cTimer, sTimer;
+  function changed() {   // 很多改動一起到時，只重畫一次
+    if (!cTimer) cTimer = setTimeout(function () { cTimer = null; indexDb(); renderAll(); }, 60);
+    clearTimeout(sTimer); sTimer = setTimeout(saveDocs, 800);
+  }
+  function saveDocs() { save(K.docs, store); }
+  window.addEventListener('pagehide', saveDocs);
+  function limit(p, ms) { return new Promise(function (ok, no) { var t = setTimeout(function () { var e = new Error('資料庫沒有回應'); e.name = 'AbortError'; no(e); }, ms); p.then(function (v) { clearTimeout(t); ok(v); }, function (e) { clearTimeout(t); no(e); }); }); }
+  function why(e) { return navigator.onLine === false ? '沒有網絡' : e.code === 'permission-denied' ? '密碼不正確，請重新打開設定連結' : e.name === 'AbortError' ? '資料庫沒有回應' : e.message === 'Failed to fetch' || /unavailable|network-request-failed/.test(e.code || '') ? '未能連線' : e.message; }
+  // 掃描後請 Google 把改動抄到試算表（不用等它，每 5 分鐘也會自動抄一次）
+  var pTimer; function copySoon() { clearTimeout(pTimer); pTimer = setTimeout(function () { if (queue.length) return copySoon(); post({ op: 'sync' }, 60000).catch(function (e) { console.warn('sync', e.message); }); }, 2500); }
+
+  // ---------- 掃描送出（一個一個按次序，由資料庫決定結果） ----------
   var sending = false, sendErr = '';
   function enqueue(it, label) {
     it.id = newId(); it.ts = Date.now(); return put(it, label);
@@ -145,27 +175,23 @@
   function histOf(id) { return hist.find(function (h) { return h.id === id; }); }
   function pump() {
     if (sending || !queue.length) { syncUi(); return; }
-    if (!settings.url) { sendErr = '未連接試算表'; syncUi(); return; }
+    if (!settings.url) { sendErr = '未連接'; syncUi(); return; }
     if (navigator.onLine === false) { goOffline('沒有網絡'); return; }
     sending = true; syncUi();
-    var batch = queue.slice(0, 10), out = batch.map(function (q) { var o = {}; for (var k in q) o[k] = q[k]; o.retry = !!q.tried; return o; });
-    batch.forEach(function (q) { q.tried = true; }); save(K.queue, queue);   // 先記下「送過」，中途斷線再送時試算表會先查記錄
-    post({ op: 'items', sentAt: Date.now(), items: out }).then(function (r) {
-      if (!Array.isArray(r.results)) throw new Error('連結不是測試版試算表');
-      sendErr = '';
-      var ids = {}; r.results.forEach(function (x) { ids[x.id] = x; });
-      queue = queue.filter(function (q) { return !ids[q.id]; }); save(K.queue, queue);
-      if (r.settings) db.settings = r.settings;
-      if (r.totals) db.totals = r.totals;
-      batch.forEach(function (it) { if (ids[it.id]) onResult(it, ids[it.id]); });
-      save(K.hist, hist); saveDb(); sending = false; renderAll(); if (queue.length) pump();
-    }).catch(function (e) { sending = false; goOffline(navigator.onLine === false ? '沒有網絡' : e.name === 'AbortError' ? '試算表沒有回應' : e.message === 'Failed to fetch' ? '未能連線' : e.message); });
+    var it = queue[0], t0 = performance.now();
+    limit(getLink().then(function (l) { return l.run(it); }), 15000).then(function (r) {
+      sendErr = ''; lastMs = Math.round(performance.now() - t0);
+      queue = queue.filter(function (q) { return q.id !== it.id; }); save(K.queue, queue);
+      if (r.docs) Object.assign(store.docs, r.docs);
+      onResult(it, r); save(K.hist, hist); sending = false; renderHist(); syncUi(); changed(); copySoon(); if (queue.length) pump();
+    }).catch(function (e) { console.warn(e); sending = false; goOffline(why(e)); });
   }
+  var lastMs = 0;
   function goOffline(msg) {
     sendErr = msg; var ch = false;
     queue.forEach(function (q) { if (!q.offline) { q.offline = true; ch = true; } var h = histOf(q.id); if (h && h.kind !== 'wait') { h.kind = 'wait'; ch = true; } });
     if (ch) { save(K.queue, queue); save(K.hist, hist); }
-    if (lastShown && queue.some(function (q) { return q.id === lastShown; })) { var q = histOf(lastShown); showResult('warn', '待確認', q ? q.code : '', '未送到試算表（' + esc(msg) + '），未算到倉或出倉。連線後會自動送出。'); lastShown = ''; beep('warn'); }
+    if (lastShown && queue.some(function (q) { return q.id === lastShown; })) { var q = histOf(lastShown); showResult('warn', '待確認', q ? q.code : '', '未送到資料庫（' + esc(msg) + '），未算到倉或出倉。連線後會自動送出。'); lastShown = ''; beep('warn'); }
     renderHist(); syncUi();
   }
   setInterval(pump, 6000);
@@ -174,7 +200,7 @@
   function syncUi() {
     var el = $('syncState'), n = queue.length;
     el.className = 'sync ' + (!settings.url || sendErr && n ? 'err' : n ? 'wait' : 'ok');
-    el.textContent = !settings.url ? '⚠ 未連接試算表，請先打開設定連結' : n ? (sending ? '☁️ 處理中 ' + n + ' 個…' : '☁️ 待確認 ' + n + ' 個' + (sendErr ? '（' + sendErr + '）' : '…')) : navigator.onLine === false ? '☁️ 沒有網絡，掃描會先存在手機' : '☁️ 已全部送到試算表';
+    el.textContent = !settings.url ? '⚠ 未連接，請先打開設定連結' : n ? (sending ? '☁️ 處理中 ' + n + ' 個…' : '☁️ 待確認 ' + n + ' 個' + (sendErr ? '（' + sendErr + '）' : '…')) : navigator.onLine === false ? '☁️ 沒有網絡，掃描會先存在手機' : '☁️ 已全部儲存' + (lastMs ? '（上次 ' + (lastMs / 1000).toFixed(1) + ' 秒）' : '');
   }
 
   var VIEW = {   // 顏色、標題、聲音
@@ -201,7 +227,6 @@
     lastShown = '';
     showResult(v[0], v[1], label, extra.join('<br>')); beep(v[2]);
     if (r.kind === 'confirm') askOut(it, r, label);
-    if (it.op !== 'scan') refreshSoon();
   }
   // 確定出倉？
   var asks = [], asking = false;
@@ -222,14 +247,14 @@
   }
   function confirmOut(id, it) {
     var h = histOf(id); if (h) { h.kind = 'asked'; delete h.item; }
-    var n = {}; ['op', 'code', 'main', 'tracking', 'piece', 'courier', 'anon', 'sscc', 'single', 'source'].forEach(function (k) { if (it[k] !== undefined) n[k] = it[k]; });
+    var n = {}; ['op', 'code', 'main', 'group', 'tracking', 'piece', 'courier', 'anon', 'sscc', 'single', 'source'].forEach(function (k) { if (it[k] !== undefined) n[k] = it[k]; });
     n.confirm = true; n.id = newId(); n.ts = it.offline ? it.ts : Date.now();
     put(n, h ? h.code : it.code); lastShown = n.id; showResult('busy', '處理中', h ? h.code : it.code);
   }
 
   // ---------- 掃描 ----------
   var seen = {}, lastOkAt = 0, lastPriorityAt = 0, lastMsgKey = '', lastMsgAt = 0, lastShown = '', tgeModeUntil = 0, TGE_PREFIX = '906503000';
-  // 等試算表回覆時，先顯示手機已有的資料（只供參考，不是結果）
+  // 等資料庫回覆時，先顯示手機已有的資料（只供參考，不是結果）
   function hint(it) {
     var k = canon(it.code), c = null; cartons.forEach(function (x) { if (canon(x.key) === k) c = x; });
     return c ? '名單資料：' + esc([c.status, c.customer].filter(Boolean).join('　')) : isListed(it.code) ? '在名單內' : '不在名單內';
@@ -257,7 +282,7 @@
         anon: !!r.ocrCarton || (r.company === 'Team Global Express' && !s) }, source);
       return true;
     }
-    if (isListed(raw)) { lastOkAt = now; submit({ code: String(raw).trim().toUpperCase(), courier: '' }, source); return true; }
+    if (isListed(raw)) { lastOkAt = now; var lk = canon(raw), lg = ''; cartons.forEach(function (c) { if (canon(c.key) === lk || canon(c.alias || '-') === lk) lg = c.group; }); submit({ code: String(raw).trim().toUpperCase(), courier: '', group: lg }, source); return true; }
     if (cam && now - lastOkAt < 3000) return false;
     var ml = LabelRules.mainLabel(raw);
     if (ml) { onMainLabel(ml, source, now); return false; }
@@ -324,12 +349,12 @@
     var o = e.target.closest('[data-out]'), u = e.target.closest('[data-undo]'), h;
     if (o && (h = histOf(o.dataset.out)) && h.item) confirmBox('確定出倉？', h.code, function () { confirmOut(h.id, h.item); });
     if (u && (h = histOf(u.dataset.undo))) confirmBox('撤銷這次掃描？', (h.key || h.code) + '：' + (h.kind === 'dispatched' ? '由「已出倉」改回「已到倉」' : '撤銷到倉') + '。箱的資料會保留。', function () {
-      enqueue({ op: 'undo', cartonKey: h.key, ref: h.id }, h.key);
+      enqueue({ op: 'undo', cartonKey: h.key, ref: h.id, group: (cartons.get(h.key) || {}).group || '' }, h.key);
     });
   });
   function renderTotals() {
     var t = db.totals || {}, f = function (x) { return x == null ? '–' : x; };
-    $('tExp').textContent = f(t.expected); $('tArr').textContent = f(t.arrived); $('tDis').textContent = f(t.dispatched); $('tBad').textContent = f(t.exceptions);
+    $('tExp').textContent = f(t.expected); $('tArr').textContent = f(t.arrived); $('tDis').textContent = f(t.dispatched); $('tBad').textContent = (db.exceptions || []).length;
     $('tNo').textContent = t.nolist ? '已到倉之中，' + t.nolist + ' 箱未有名單' : '';
     $('batchChip').textContent = (settings.operator || '未填人員') + ' · ' + settings.batch;
   }
@@ -420,7 +445,7 @@
   $('pairL').onclick = function (e) { var b = e.target.closest('.pick'); if (b) { pickL = b.dataset.k; pickR = ''; renderFollow(); } };
   $('pairR').onclick = function (e) { var b = e.target.closest('.pick'); if (b) { pickR = b.dataset.k; renderFollow(); } };
   $('pairQ').oninput = renderFollow;
-  $('pairBtn').onclick = function () { var a = pickL, b = pickR; confirmBox('確認配對？', '標籤 ' + a + ' = 名單 ' + b, function () { enqueue({ op: 'match', from: a, to: b }, a + ' → ' + b); pickL = pickR = ''; }); };
+  $('pairBtn').onclick = function () { var a = pickL, b = pickR; confirmBox('確認配對？', '標籤 ' + a + ' = 名單 ' + b, function () { enqueue({ op: 'match', from: a, to: b, fromGroup: (cartons.get(a) || {}).group || '', toGroup: (cartons.get(b) || {}).group || '' }, a + ' → ' + b); pickL = pickR = ''; }); };
 
   // ---------- 畫面：匯入 ----------
   function renderImport() {
@@ -432,23 +457,18 @@
   $('folderBtn').onclick = function () { window.open(db.folder, '_blank', 'noopener'); };
   $('importBtn').onclick = function () {
     var b = this; b.disabled = true; $('importMsg').textContent = '正在匯入…';
-    post({ op: 'import', by: settings.operator }, 180000).then(function (r) { setDb(r); var n = r.imported || []; $('importMsg').textContent = n.length ? n.map(function (x) { return x.file + '：' + x.result + '，新增 ' + (x.added || 0) + ' 箱'; }).join('；') : '沒有新檔案'; })
+    post({ op: 'import', by: settings.operator }, 180000).then(function (r) { var n = r.imported || []; $('importMsg').textContent = n.length ? n.map(function (x) { return x.file + '：' + x.result + '，新增 ' + (x.added || 0) + ' 箱'; }).join('；') : '沒有新檔案'; })
       .catch(function (e) { $('importMsg').textContent = '匯入未能確認：' + (e.message === 'Failed to fetch' ? '沒有網絡' : e.message) + '。請稍後看匯入記錄。'; }).finally(function () { b.disabled = false; });
   };
 
   // ---------- 資料更新 ----------
-  function saveDb() { db.cartons = Array.from(cartons.values()).map(function (c) { return COLS.map(function (k) { return c[k]; }); }); save(K.state, db); }
-  function setDb(r) { ['cartons', 'groups', 'totals', 'settings', 'imports', 'exceptions', 'folder'].forEach(function (k) { if (r[k] !== undefined) db[k] = r[k]; }); indexDb(); save(K.state, db); renderAll(); }
-  var refreshing = false, rTimer;
+  // 改動會即時送到；回到 App 時確認連線和時間
   function refresh() {
-    if (refreshing || !settings.url || navigator.onLine === false) return Promise.resolve();
-    if (queue.length) { refreshSoon(); return Promise.resolve(); }   // 先讓掃描送完
-    refreshing = true; var seq = resultSeq();
-    return post({ op: 'state' }).then(function (r) { if (seq === resultSeq()) setDb(r); else refreshSoon(); }).catch(function (e) { console.warn(e); if (/密碼/.test(e.message)) toast(e.message); }).finally(function () { refreshing = false; });
+    if (!settings.url || navigator.onLine === false) return Promise.resolve();
+    return limit(getLink().then(function (l) { return l.clock(); }), 15000).catch(function (e) { console.warn(e); if (e.code === 'permission-denied' || /密碼/.test(e.message)) toast(why(e)); });
   }
-  function resultSeq() { return (queue[0] ? queue[0].id : '') + '|' + (hist[0] ? hist[0].id + hist[0].kind : ''); }
-  function refreshSoon() { clearTimeout(rTimer); rTimer = setTimeout(refresh, 600); }
-  setInterval(function () { if (!document.hidden) refresh(); }, 60000);
+  setInterval(function () { if (!document.hidden) refresh(); }, 300000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { refresh(); pump(); } else saveDocs(); });
   $('refreshBtn').onclick = function () { refresh().then(function () { toast('已更新'); }); };
   function renderAll() { renderHist(); renderTotals(); syncUi(); renderFollow(); if (view === 'stock') renderStock(); if (view === 'import') renderImport(); }
   $('nav').onclick = function (e) {
@@ -456,7 +476,7 @@
     [].forEach.call($('nav').children, function (x) { x.classList.toggle('on', x === b); });
     ['scan', 'stock', 'follow', 'import'].forEach(function (v) { $('v-' + v).hidden = v !== view; });
     if (view !== 'scan' && scanning) stopCamera();
-    renderAll(); refresh(); if (view === 'scan') wedgeFocus();
+    renderAll(); if (view === 'scan') wedgeFocus();
   };
 
   // ---------- 對話框 ----------
@@ -474,7 +494,7 @@
       settings.operator = $('opInput').value.trim(); settings.batch = $('batchInput').value.trim() || settings.batch; save(K.settings, settings); renderTotals();
       var m = $('minInput').value.trim(), h = $('hourInput').value.trim(), p = {};
       if (/^\d+$/.test(m) && m !== db.settings.confirmMinutes) p.confirmMinutes = m; if (/^\d+$/.test(h) && h !== db.settings.followupHours) p.followupHours = h;
-      if (Object.keys(p).length) post({ op: 'settings', settings: p }).then(function (r) { setDb(r); toast('已儲存設定'); }).catch(function () { toast('共用設定未能儲存，請檢查網絡'); });
+      if (Object.keys(p).length) limit(getLink().then(function (l) { return l.saveSettings(p); }), 15000).then(function () { toast('已儲存設定'); }).catch(function () { toast('共用設定未能儲存，請檢查網絡'); });
     };
     d.returnValue = ''; d.showModal();
   }
