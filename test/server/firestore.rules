@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function key() { return get(/databases/$(db)/documents/priv/key).data.key; }
+    // 密碼只可以寫入一次（由 Google 指令碼在第一次設定時寫入），之後不可更改、不可讀取
+    match /priv/key { allow create: if request.auth != null && request.resource.data.keys().hasOnly(['key']) && request.resource.data.key.size() == 40; }
+    // 只有用設定連結登記過、而且密碼仍然有效的裝置
+    function ok() { return request.auth != null && get(/databases/$(db)/documents/dev/$(request.auth.uid)).data.key == key(); }
+    function good() { return request.resource.data.d is string && request.resource.data.u == request.time; }
+    match /dev/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid && request.resource.data.keys().hasOnly(['key', 'seen']) && request.resource.data.key == key() && request.resource.data.seen == request.time;
+    }
+    match /c/{id} { allow read: if ok(); allow create, update: if ok() && good(); }
+    match /g/{id} { allow read: if ok(); allow create, update: if ok() && good(); }
+    match /a/{id} { allow read: if ok(); allow create, update: if ok() && good(); }
+    match /s/{id} { allow read: if ok(); allow create, update: if ok() && good(); }
+    match /e/{id} { allow read: if ok(); allow create, update: if ok() && good(); }
+    // 掃描記錄：只可新增，不可更改或刪除
+    match /l/{id} { allow read: if ok(); allow create: if ok() && good(); }
+  }
+}

@@ -241,9 +241,7 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.LabelRules = api;
 })(this);
-// WMS 掃描（測試版）— Google 試算表後端
-// 狀態只由這裡決定，手機只負責送出掃描。密碼不寫在程式內，存放在「指令碼屬性」。
-var TZ = 'Australia/Sydney';
+// WMS 規則：手機和 Google 指令碼共用同一份。只處理資料，不會自己讀寫任何東西。
 var S = { EXP: '待到倉', ARR: '已到倉', ARRN: '已到倉（未有名單）', DIS: '已出倉', VOID: '已撤銷', MERGED: '已配對' };
 var L = { YES: '有名單', NO: '未有名單' };
 var G = { OK: '已確認', NO: '未有名單', ASK: '待確認箱數' };
@@ -272,105 +270,15 @@ var DEFAULTS = [
   ['followupHours', '24', '到倉後幾小時仍未有名單，就列入「待跟進」']
 ];
 
-// ---------- 基本工具 ----------
-var MARKS_ = [], T0_ = 0;   // 量度每一步的時間
-function mark_(n) { var t = Date.now(); if (T0_) MARKS_.push(n + ' ' + (t - T0_)); T0_ = t; }
-var PROPS_ = null;   // 一次讀完所有指令碼屬性
-function prop_(k) { if (!PROPS_ || !PROPS_[k]) PROPS_ = PropertiesService.getScriptProperties().getProperties(); return PROPS_[k] || null; }
-function ss_() { return SpreadsheetApp.openById(prop_('SHEET_ID')); }
-function fmt_(ms) { return Utilities.formatDate(new Date(ms), TZ, 'yyyy-MM-dd HH:mm:ss'); }
-function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// ---------- 工具 ----------
 function norm_(s) { return String(s == null ? '' : s).toUpperCase().replace(/[\s\u200b\ufeff]+/g, ''); }
 // 件號前面的 0 不影響比對：RICH…-07 = RICH…-7
 function canon_(s) { return norm_(s).replace(/-0*(\d+)$/, '-$1'); }
 function sscc_(s) { var m = norm_(s).replace(/[()]/g, '').match(/^(?:00)?(\d{18})$/); return m ? m[1] : ''; }
 
-function tab_(ss, t) {
-  var sh = ss.getSheetByName(TABS[t].name), n = TABS[t].cols.length;
-  if (!sh) sh = ss.insertSheet(TABS[t].name);
-  if (sh.getLastRow() === 0) {
-    sh.getRange(1, 1, sh.getMaxRows(), n).setNumberFormat('@');
-    sh.getRange(1, 1, 1, n).setValues([TABS[t].cols.map(function (c) { return c[1]; })])
-      .setFontWeight('bold').setBackground('#1f2937').setFontColor('#ffffff');
-    sh.setFrozenRows(1);
-  }
-  return sh;
-}
-function readTab_(ss, t) {
-  // 一次讀完整頁（每多問 Google 一次就慢約 0.1 秒）
-  var sh = ss.getSheetByName(TABS[t].name), cols = TABS[t].cols, v0 = sh ? sh.getDataRange().getValues() : [];
-  if (!v0.length || v0[0].join('') === '') { sh = tab_(ss, t); v0 = [[]]; }
-  var rows = v0.slice(1).map(function (v, i) {
-    var o = { _r: i + 2 };
-    cols.forEach(function (c, j) { o[c[0]] = v[j] == null ? '' : String(v[j]); });
-    return o;
-  });
-  return { sh: sh, t: t, rows: rows };
-}
 function toRow_(t, o) { return TABS[t].cols.map(function (c) { return o[c[0]] == null ? '' : String(o[c[0]]); }); }
-function pos_(sh) { return { row: sh.getLastRow() + 1, max: sh.getMaxRows() }; }
-function append_(sh, t, list, at) {
-  if (!list.length) return;
-  at = at || pos_(sh); var start = at.row, m = at.max, n = TABS[t].cols.length, need = start + list.length - 1 - m;
-  if (need > 0) { sh.insertRowsAfter(m, need + 200); sh.getRange(m + 1, 1, need + 200, n).setNumberFormat('@'); }
-  sh.getRange(start, 1, list.length, n).setValues(list.map(function (o) { return toRow_(t, o); }));
-  list.forEach(function (o, i) { o._r = start + i; });
-}
 
-// ---------- 一次處理的資料（讀入 → 修改 → 寫回） ----------
-// 速度：讀整張試算表很慢，所以把庫存和同條碼單的副本放在快取。試算表仍然是準的：
-// 寫入之前會先看試算表那一行是否和副本一樣，不一樣（有人直接改過）就丟掉副本，重新讀試算表再計算。
-var SNAP = { ttl: 21600, size: 90000 }, STALE = 'STALE';
-var MEMO_ = null;   // 一次過拿所有快取
-function memo_(k) { if (!MEMO_) MEMO_ = CacheService.getScriptCache().getAll(['snap', 'settings', 'exc', 'imports']); return MEMO_[k] || null; }
-function unzip_(z) { return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip')).getDataAsString('UTF-8')); }
-function snapGet_() {
-  try {
-    var ca = CacheService.getScriptCache(), m = memo_('snap'); if (!m) return null;
-    m = JSON.parse(m); if (m.z) return unzip_(m.z); var ks = []; for (var i = 0; i < m.n; i++) ks.push('snap:' + m.v + ':' + i);
-    var got = ca.getAll(ks), z = ks.map(function (k) { return got[k] || ''; }).join(''); if (z.length !== m.len) return null;
-    return unzip_(z);
-  } catch (e) { return null; }
-}
-function snapPut_(c) {
-  try {
-    var ca = CacheService.getScriptCache(), v = Utilities.getUuid().slice(0, 8), o = {};
-    var z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify({ c: c.ct.rows.map(function (r) { return toRow_('cartons', r); }), g: c.gt.rows.map(function (r) { return toRow_('groups', r); }) }), 'text/plain')).getBytes());
-    if (z.length <= SNAP.size) { ca.put('snap', JSON.stringify({ z: z }), SNAP.ttl); return; }
-    var n = Math.ceil(z.length / SNAP.size); if (n > 40) return;
-    for (var i = 0; i < n; i++) o['snap:' + v + ':' + i] = z.slice(i * SNAP.size, (i + 1) * SNAP.size);
-    ca.putAll(o, SNAP.ttl); ca.put('snap', JSON.stringify({ v: v, n: n, len: z.length }), SNAP.ttl);
-  } catch (e) { snapDrop_(); }
-}
-function snapDrop_() { MEMO_ = null; CacheService.getScriptCache().removeAll(['snap', 'imports', 'exc', 'settings']); }
-// 有人直接改試算表時由 Google 觸發
-function sheetChanged() { locked_(snapDrop_); }
-
-function ctx_(now, useSnap, snapOnly) {
-  var ss = null, c = { now: now, log: [], exc: [], dirty: [], fresh: [], gDirty: [], gFresh: [], ss: function () { return ss || (ss = ss_()); } }, sn = useSnap ? snapGet_() : null;
-  if (snapOnly && !sn) return null;
-  var obj = function (t) { return function (v, i) { var o = { _r: i + 2 }; TABS[t].cols.forEach(function (x, j) { o[x[0]] = v[j]; }); if (sn) o._o = v; return o; }; };
-  c.snap = !!sn;
-  if (sn) { c.ct = { rows: sn.c.map(obj('cartons')) }; c.gt = { rows: sn.g.map(obj('groups')) }; }
-  else { c.ct = readTab_(c.ss(), 'cartons'); c.gt = readTab_(c.ss(), 'groups'); }
-  mark_('load');
-  c.nCt = c.ct.rows.length; c.nGt = c.gt.rows.length;
-  c.byKey = {}; c.bySscc = {}; c.byGroup = {}; c.byScan = {}; c.groups = {};
-  c.ct.rows.forEach(function (r) { index_(c, r); });
-  c.gt.rows.forEach(function (g) { indexG_(c, g); });
-  c.set = JSON.parse(cached_('settings', function () {
-    var o = {}; DEFAULTS.forEach(function (d) { o[d[0]] = d[1]; });
-    readTab_(c.ss(), 'settings').rows.forEach(function (r) { if (r.name && r.value !== '') o[r.name] = r.value; });
-    return JSON.stringify(o);
-  }));
-  return c;
-}
-// 設定、異常和匯入記錄不用每次都讀，最多記住 60 秒（直接改試算表的話，最遲 60 秒後生效）
-function cached_(k, make) {
-  var ca = CacheService.getScriptCache(), v = memo_(k);
-  if (v == null) { v = MEMO_[k] = make(); try { ca.put(k, v, 60); } catch (e) { /* 太大就不記住 */ } }
-  return v;
-}
 function index_(c, r) {
   if (r.status === S.MERGED) return;
   c.byKey[canon_(r.key)] = r;
@@ -391,35 +299,6 @@ function addGroup_(c, o, by) {
   var g = {}; TABS.groups.cols.forEach(function (x) { g[x[0]] = o[x[0]] == null ? '' : String(o[x[0]]); });
   if (!g.mode) g.mode = M.IN;
   c.gt.rows.push(g); c.gFresh.push(g); indexG_(c, g); touchG_(c, g, by); return g;
-}
-// 副本和試算表對照：要改的行必須和副本一樣，要新增的位置必須是空的
-function same_(sh, t, dirty, nFresh, count) {
-  var n = TABS[t].cols.length;
-  if (dirty.some(function (r) { return sh.getRange(r._r, 1, 1, n).getValues()[0].map(String).join('\u0001') !== r._o.join('\u0001'); })) return false;
-  return !nFresh || sh.getLastRow() === count + 1;
-}
-function commit_(c) {
-  var n = TABS.cartons.cols.length, gn = TABS.groups.cols.length, ca = CacheService.getScriptCache();
-  var hasC = c.dirty.length || c.fresh.length, hasG = c.gDirty.length || c.gFresh.length, get = function (t) { return c.snap ? c.ss().getSheetByName(TABS[t].name) : tab_(c.ss(), t); };
-  var cs = hasC && get('cartons'), gs = hasG && get('groups');
-  if (c.snap && ((hasC && (!cs || !same_(cs, 'cartons', c.dirty, c.fresh.length, c.nCt))) || (hasG && (!gs || !same_(gs, 'groups', c.gDirty, c.gFresh.length, c.nGt))))) { snapDrop_(); throw new Error(STALE); }
-  mark_('check');
-  // 先問清楚所有位置，之後才一次過寫入（寫了再問，Google 會多寫一次）
-  var es = c.exc.length && tab_(c.ss(), 'exc'), ls = c.log.length && (get('log') || tab_(c.ss(), 'log'));
-  var at = { c: c.fresh.length && pos_(cs), g: c.gFresh.length && pos_(gs), e: es && pos_(es), l: ls && pos_(ls) };
-  if (hasC || hasG) ca.remove('snap');   // 寫到一半出錯時，下次一定重新讀試算表
-  mark_('where');
-  c.dirty.forEach(function (r) { cs.getRange(r._r, 1, 1, n).setValues([toRow_('cartons', r)]); });
-  if (c.fresh.length) append_(cs, 'cartons', c.fresh, at.c);
-  c.gDirty.forEach(function (g) { gs.getRange(g._r, 1, 1, gn).setValues([toRow_('groups', g)]); });
-  if (c.gFresh.length) append_(gs, 'groups', c.gFresh, at.g);
-  if (es) { append_(es, 'exc', c.exc, at.e); ca.remove('exc'); if (MEMO_) delete MEMO_.exc; }
-  if (ls) append_(ls, 'log', c.log, at.l);
-  mark_('set');
-  if (hasC || hasG || es || ls) SpreadsheetApp.flush();
-  mark_('flush');
-  if (hasC || hasG || !c.snap) snapPut_(c);
-  mark_('put');
 }
 
 // ---------- 掃描規則 ----------
@@ -581,7 +460,7 @@ function doQty_(c, it) {
   var g = c.groups[norm_(it.code)], q = Math.floor(Number(it.qty));
   if (!g || g.state !== G.ASK) return res_('changed', null, '這張單不需要確認箱數', g ? { group: counts_(c, g) } : null);
   var n = counts_(c, g);
-  if (!(q >= 1) || q > 5000) return res_('bad', null, '箱數不正確', { group: n });
+  if (!(q >= 1) || q > 2000) return res_('bad', null, '箱數不正確', { group: n });
   if (q < n.arrived) return res_('bad', null, '已到 ' + n.arrived + ' 箱，箱數不可以少過已到數量。掃多了請先撤銷', { group: n });
   setQty_(c, g, q, it.by);
   return res_('qty', null, '已確認 ' + q + ' 箱', { group: counts_(c, g) });
@@ -599,7 +478,7 @@ function doMatch_(c, it) {
     var to = live_(c, gb.code).filter(function (r) { return r.status === S.EXP; });
     if (from.length > to.length) return res_('bad', null, '已掃 ' + from.length + ' 箱，多過名單未到的 ' + to.length + ' 箱');
     pairs = from.map(function (r, i) { return [r, to[i]]; });
-    gb.alias = ga.code; ga.state = S.MERGED; ga.alias = ''; touchG_(c, ga, it.by); touchG_(c, gb, it.by); c.groups[ga.code] = gb;
+    gb.alias = ga.code; ga.state = S.MERGED; ga.alias = ''; touchG_(c, ga, it.by); touchG_(c, gb, it.by); c.groups[ga.code] = gb; c.links[ga.code] = 'g/' + enc_(gb.code);
   }
   pairs.forEach(function (p) {
     var x = p[0], y = p[1];
@@ -607,6 +486,7 @@ function doMatch_(c, it) {
     if (x.sscc && !y.sscc) y.sscc = x.sscc;
     y.alias = x.key; y.status = x.status === S.DIS ? S.DIS : S.ARR;
     x.status = S.MERGED; x.remark = '已配對到 ' + y.key; x.arrId = x.disId = '';
+    if (!ga) c.links[x.key] = rowPath_(y);
     c.byKey[canon_(x.key)] = y; if (y.sscc) c.bySscc[y.sscc] = y;
     touch_(c, x); touch_(c, y);
   });
@@ -618,197 +498,10 @@ function logRow_(c, it, action, r, before, after, msg, json, id) {
   return { at: fmt_(it.t), recvAt: fmt_(c.now), action: action, code: it.code || it.from || it.cartonKey || '', key: r ? r.key : '', result: msg, before: before, after: after,
     by: it.by, batch: it.batch, source: it.source, offline: it.offline ? '是' : '', note: it.note || '', id: id || it.id, json: json };
 }
-function runItems_(items, sentAt, now) {
-  try { return runItems1_(items, sentAt, now, true); }
-  catch (e) { if (String(e && e.message) !== STALE) throw e; return runItems1_(items, sentAt, now, false); }
-}
-function runItems1_(items, sentAt, now, useSnap) {
-  var c = ctx_(now, useSnap), idCol = TABS.log.cols.map(function (x) { return x[0]; }).indexOf('id') + 1, done = {}, cache = CacheService.getScriptCache(), recentIds = cache.getAll(items.map(function (x) { return 'id:' + x.id; })), logSh = null;
-  for (var ck in recentIds) recentIds[ck.slice(3)] = 1;
-  var find = function (id) {
-    logSh = logSh || tab_(c.ss(), 'log'); var last = logSh.getLastRow();
-    return last > 1 && logSh.getRange(2, idCol, last - 1, 1).createTextFinder(id).matchEntireCell(true).findNext();
-  };
-  var results = items.map(function (raw) {
-    var it = {}; for (var k in raw) it[k] = raw[k];
-    it.id = String(it.id || ''); it.by = String(it.by || ''); it.sscc = sscc_(it.sscc || '');
-    if (!/^[\w-]{8,60}$/.test(it.id)) return { id: it.id, kind: 'bad', msg: '缺少掃描ID' };
-    // 重送的掃描：回覆上次的結果，不會再計一次
-    if (done[it.id]) return done[it.id];
-    // 手機說是第一次送出，而且最近也沒有處理過，就不用查記錄（瀏覽器自己也可能重送，所以兩樣都要看）
-    var hit = (it.retry !== false || recentIds[it.id]) && find(it.id);
-    if (hit) { var old = JSON.parse(logSh.getRange(hit.getRow(), idCol + 1).getValue() || '{}'); old.id = it.id; old.replay = true; return (done[it.id] = old); }
-    // 用手機「掃描到送出」相隔的時間計算，手機時鐘或時區不準也不影響
-    var age = Math.max(0, Number(sentAt) - Number(it.ts)) || 0; it.t = now - age;
-    var f = { scan: doScan_, undo: doUndo_, mode: doMode_, qty: doQty_, match: doMatch_ }[it.op], o, before = '';
-    if (!f) return { id: it.id, kind: 'bad', msg: '不明動作' };
-    var rec = c.byScan[it.id];
-    if (rec) o = res_(rec.disId === it.id ? 'dispatched' : (rec.listed === L.YES ? 'arrived' : 'arrivedNoList'), rec, rec.status);
-    else {
-      var snap = {}; c.ct.rows.forEach(function (r) { snap[r.key] = r.status; });
-      o = f(c, it);
-      before = o.row ? (snap[o.row.key] || '') : '';
-    }
-    o.id = it.id; o.at = fmt_(it.t);
-    var slim = {}; for (var j in o) if (j !== 'row' && j !== 'changed') slim[j] = o[j];
-    c.log.push(logRow_(c, it, it.op === 'scan' && it.confirm ? '確認出倉' : ACTIONS[it.op], o.row, before, o.row ? o.row.status : '', o.msg, JSON.stringify(slim)));
-    if (o.row) slim.carton = o.row;
-    if (o.changed) slim.changed = o.changed;
-    return (done[it.id] = slim);
-  });
-  mark_('rules');
-  commit_(c);
-  var ids = {}; Object.keys(done).forEach(function (k) { ids['id:' + k] = '1'; });
-  cache.putAll(ids, 3600);
-  // 卡片資料在最後才轉換，確保是最新狀態
-  results = results.map(function (o) {
-    var q = {}; for (var k in o) q[k] = o[k];
-    if (o.carton) q.carton = pack_(o.carton);
-    if (o.changed) q.changed = o.changed.map(pack_);
-    return q;
-  });
-  mark_('end');
-  return { ok: true, results: results, totals: totals_(c), settings: c.set, marks: MARKS_ };
-}
 var PACK = ['key', 'tracking', 'piece', 'courier', 'customer', 'remark', 'status', 'arrAt', 'arrBy', 'disAt', 'disBy', 'source', 'listed', 'group', 'sscc', 'alias', 'arrMs'];
 function pack_(r) { return PACK.map(function (k) { return r[k] || ''; }); }
-function totals_(c) {
-  var t = { expected: 0, arrived: 0, nolist: 0, dispatched: 0, exceptions: 0 };
-  c.ct.rows.forEach(function (r) {
-    if (r.status === S.EXP) t.expected++;
-    else if (inStock_(r)) { t.arrived++; if (r.status === S.ARRN) t.nolist++; }
-    else if (r.status === S.DIS) t.dispatched++;
-  });
-  t.exceptions = excList_(c).n;
-  return t;
-}
-function excList_(c) {
-  return JSON.parse(cached_('exc', function () {
-    var a = readTab_(c.ss(), 'exc').rows.filter(function (r) { return r.content && !r.done; });
-    return JSON.stringify({ n: a.length, list: a.slice(-50).reverse().map(function (r) { return { at: r.at, content: r.content, reason: r.reason, by: r.by }; }) });
-  }));
-}
-function impList_(c) {
-  return JSON.parse(cached_('imports', function () {
-    return JSON.stringify(readTab_(c.ss(), 'imports').rows.slice(-20).reverse().map(function (r) { return { at: r.at, file: r.file, result: r.result, added: r.added, matched: r.matched, skipped: r.skipped, failed: r.failed, reasons: r.reasons, by: r.by }; }));
-  }));
-}
-function state_(now, snapOnly) {   // snapOnly：只看副本，不用排隊等掃描
-  var c = ctx_(now, true, snapOnly); if (!c) return null;
-  var old = now - 60 * 86400000, imp = impList_(c), ex = excList_(c).list;
-  if (!c.snap) snapPut_(c);
-  return { ok: true, now: now, cols: PACK, totals: totals_(c), settings: c.set, imports: imp, exceptions: ex, folder: prop_('FOLDER_URL') || '',
-    cartons: c.ct.rows.filter(function (r) { return r.status !== S.MERGED && !(r.status === S.DIS && Number(r.disMs) < old); }).map(pack_),
-    groups: c.gt.rows.filter(function (g) { return g.state !== S.MERGED; }).map(function (g) { var n = counts_(c, g); n.courier = g.courier; n.customer = g.customer; n.alias = g.alias; n.source = g.source; return n; }) };
-}
-function saveSettings_(p) {
-  var ss = ss_(), t = readTab_(ss, 'settings');
-  DEFAULTS.forEach(function (d) {
-    if (p[d[0]] == null) return;
-    var v = Number(p[d[0]]); if (!(v >= 0 && v <= 10000)) return;
-    var r = t.rows.filter(function (x) { return x.name === d[0]; })[0];
-    if (r) t.sh.getRange(r._r, 2).setValue(String(v)); else append_(t.sh, 'settings', [{ name: d[0], value: String(v), note: d[2] }]);
-  });
-  SpreadsheetApp.flush(); snapDrop_();
-}
-function locked_(fn) {
-  var lock = LockService.getScriptLock();
-  if (!lock.tryLock(25000)) return { ok: false, error: 'busy' };
-  MEMO_ = null; mark_('lock');
-  try { return fn(); } finally { lock.releaseLock(); }
-}
 
-function doGet() { return out_({ ok: true, msg: 'WMS 測試版運作正常' }); }
-function doPost(e) {
-  var b; mark_('start'); MEMO_ = null;
-  try { b = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: 'bad json' }); }
-  if (!prop_('KEY') || b.key !== prop_('KEY')) return out_({ ok: false, error: 'key' });
-  try {
-    if (b.op === 'items') return out_(locked_(function () { return runItems_((b.items || []).slice(0, 50), b.sentAt, Date.now()); }));
-    if (b.op === 'state') return out_(state_(Date.now(), true) || locked_(function () { return state_(Date.now()); }));
-    if (b.op === 'settings') return out_(locked_(function () { saveSettings_(b.settings || {}); return state_(Date.now()); }));
-    if (b.op === 'import') { var r = importAll_(String(b.by || ''), true); return out_(locked_(function () { var s = state_(Date.now()); s.imported = r; return s; })); }
-    return out_({ ok: false, error: 'op' });
-  } catch (err) { return out_({ ok: false, error: String(err && err.message || err) }); }
-}
-// ---------- 匯入名單 ----------
-var HEADS = {
-  tracking: ['單號', '单号', '運單號', '运单号', '快遞單號', '快递单号', '物流單號', '物流单号', '追蹤號', '追蹤號碼', '追踪号', '跟踪号', '追踪号码', '轉單號', '转单号', 'transfernumber', 'transferno', '條碼', '条码', 'tracking', 'trackingno', 'trackingnumber', 'trackingnum', 'trackingid', 'connote', 'connoteno', 'connotenumber', 'connoteid', 'consignment', 'consignmentno', 'consignmentnumber', 'waybill', 'waybillno', 'waybillnumber', 'barcode', 'articleid', 'labelnumber'],
-  sscc: ['sscc', '箱碼', '箱码'],
-  piece: ['件號', '件号', '箱號', '箱号', 'piece', 'pieceno', 'piecenumber', 'cartonno', 'cartonnumber', 'carton', 'boxno', 'boxnumber'],
-  qty: ['箱數', '箱数', '件數', '件数', '數量', '数量', '總箱數', '总箱数', '總件數', '总件数', '預計箱數', '预计箱数', 'qty', 'quantity', 'cartons', 'ctns', 'ctn', 'pieces', 'pcs', 'boxes', 'cartonqty', 'expectedqty', 'expectedquantity', 'totalcartons'],
-  courier: ['物流公司', '快遞公司', '快递公司', '物流', '承運商', '承运商', 'courier', 'carrier', 'couriername', 'couriercompany'],
-  customer: ['客戶', '客户', '客戶名稱', '客户名称', '客人', 'customer', 'customername', 'client', 'clientname'],
-  remark: ['備註', '备注', '說明', '说明', 'remark', 'remarks', 'note', 'notes', 'comment', 'comments']
-};
-function headKey_(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s._\-\/#:：()（）*\ufeff]+/g, ''); }
-function findHead_(rows) {
-  for (var i = 0; i < Math.min(rows.length, 20); i++) {
-    var m = {};
-    rows[i].forEach(function (v, j) { var h = headKey_(v); if (h) for (var k in HEADS) if (m[k] == null && HEADS[k].indexOf(h) >= 0) { m[k] = j; break; } });
-    if (m.tracking == null && m.sscc != null) m.tracking = m.sscc;
-    if (m.tracking != null) return { row: i, map: m };
-  }
-  // 沒有標題列：第一欄全部是認得的號碼就接受
-  var col = rows.filter(function (r) { return norm_(r[0]); });
-  if (col.length && col.every(function (r) { return LabelRules.classify(norm_(r[0])).ok || LabelRules.mainLabel(norm_(r[0])); })) return { row: -1, map: { tracking: 0 } };
-  return null;
-}
-// 儲存格 → 文字。數字超過 15 位時 Excel 已經改掉尾數，不可以匯入
-function cell_(v) {
-  if (typeof v === 'number') {
-    if (Math.abs(v) >= 1e15) return { bad: '號碼在 Excel 是數字格式，超過 15 位的尾數已遺失，請改為文字格式' };
-    return { v: String(v) };
-  }
-  if (v instanceof Date) return { v: '', bad: '號碼變成了日期，請改為文字格式' };
-  var s = String(v == null ? '' : v).trim();
-  if (/^\d(\.\d+)?E\+\d+$/i.test(s)) return { bad: '號碼變成了科學記號（' + s + '），數字已遺失，請改為文字格式' };
-  return { v: s };
-}
-function parseRow_(get) {
-  var tc = get('tracking'); if (tc.bad) return { err: tc.bad };
-  var T = norm_(tc.v).replace(/^'/, ''), pc = get('piece'), P = norm_(pc.v), Q = Math.floor(Number(get('qty').v)) || 0;
-  if (!T) return { err: '沒有單號' };
-  if (Q < 0 || Q > 5000) return { err: '箱數不正確' };
-  var e = { tracking: T, piece: '', qty: Q, courier: get('courier').v || '', customer: get('customer').v || '', remark: get('remark').v || '' };
-  var sc = get('sscc'); if (sc.bad) return { err: sc.bad };
-  var s = sscc_(sc.v) || sscc_(P) || sscc_(T), r = LabelRules.classify(T), ml = LabelRules.mainLabel(T), pn = /^\d{1,4}$/.test(P) ? parseInt(P, 10) : 0;
-  function co(x) { if (!e.courier) e.courier = x; return e; }
-  if (s) { e.key = s; e.sscc = s; if (sscc_(T)) e.tracking = s; else e.group = T; return co('Team Global Express'); }
-  var qs = T.match(/^(MF\d{7}|QS\d{6})-(\d{1,3})$/);
-  if (qs) { e.key = T; e.tracking = qs[1]; e.group = qs[1]; e.piece = String(parseInt(qs[2], 10)); return co('啟順'); }
-  if (r.ok && r.ocrCarton) { e.group = T; e.byQty = true; if (pn) { e.piece = String(pn); e.key = T + '-' + pn; } return co('啟順'); }
-  if (r.ok && r.company === '啟順') { e.key = r.code; e.tracking = r.main; e.group = r.main; e.piece = r.piece; return co('啟順'); }
-  if (r.ok && r.company === 'Team Global Express') { e.group = r.code; e.tracking = r.code; e.byQty = true; return co(r.company); }
-  if (r.ok) {
-    e.key = r.code; e.tracking = r.record; e.piece = r.piece || P;
-    if (Q > 1 && !r.piece) e.warn = '這個號碼只代表一箱，箱數 ' + Q + ' 沒有使用';
-    return co(r.company);
-  }
-  if (ml) {
-    var pad = function (n) { return ml.single.length === 3 ? ('00' + n).slice(-3) : String(n); };
-    co(ml.company);
-    if (!pn && Q > 1) { e.expand = []; for (var i = 1; i <= Q; i++) e.expand.push(pad(i)); return e; }
-    e.piece = pad(pn || 1); e.key = T + '-' + e.piece; if (pn) e.tracking = e.key; return e;
-  }
-  if (!/^[A-Z0-9][A-Z0-9\-_\/.]{3,49}$/.test(T)) return { err: '單號格式不正確（' + T.slice(0, 30) + '）' };
-  if (pn) { e.key = T + '-' + P; e.piece = P; return e; }
-  if (Q > 1 && /^T6/i.test(e.courier)) { e.expand = []; for (var k = 1; k <= Q; k++) e.expand.push(String(k)); return e; }
-  if (Q > 1) { e.group = T; e.byQty = true; return e; }
-  e.key = T; return e;
-}
-function parseTable_(rows) {
-  var h = findHead_(rows); if (!h) return null;
-  var out = { entries: [], errs: [] };
-  for (var i = h.row + 1; i < rows.length; i++) {
-    var row = rows[i];
-    if (!row.some(function (v) { return String(v == null ? '' : v).trim(); })) continue;
-    var e = parseRow_(function (k) { return h.map[k] == null ? { v: '' } : cell_(row[h.map[k]]); });
-    if (e.err) out.errs.push('第 ' + (i + 1) + ' 行：' + e.err); else { e.line = i + 1; out.entries.push(e); }
-  }
-  return out;
-}
-
+// ---------- 名單對照 ----------
 function fill_(c, r, e, src) {
   r.listed = L.YES; r.customer = e.customer || r.customer; r.remark = e.remark || r.remark; r.courier = r.courier || e.courier; r.source = src; r.importAt = fmt_(c.now); r.flag = '';
   if (r.status === S.ARRN) r.status = S.ARR; else if (r.status === S.VOID) r.status = S.EXP;
@@ -862,6 +555,369 @@ function applyList_(c, entries, src, by) {
   return n;
 }
 function copy_(a, b) { var o = {}; for (var k in a) o[k] = a[k]; for (var j in b) o[j] = b[j]; return o; }
+
+
+// ---------- 資料庫文件（手機和指令碼用同一種格式） ----------
+// c/<箱鍵>：一箱；g/<單號>：同條碼單連同它所有的箱；a/<號碼>：人手配對後的指向；l/<掃描ID>：掃描記錄；e/<掃描ID>：異常；s/…：設定和匯入記錄
+function enc_(s) { return encodeURIComponent(String(s)); }
+function cPath_(k) { return 'c/' + enc_(canon_(k)); }
+function rowPath_(r) { return r.group ? 'g/' + enc_(r.group) : cPath_(r.key); }
+function refs_(it) {
+  var o = {}, code = function (x) { x = norm_(x); if (!x) return; o[cPath_(x)] = 1; o['a/' + enc_(canon_(x))] = 1; };
+  var grp = function (x) { x = norm_(x); if (!x) return; o['g/' + enc_(x)] = 1; o['a/' + enc_(canon_(x))] = 1; };
+  if (it.op === 'scan') {
+    if (!it.anon) code(it.code); if (it.sscc) code(it.sscc);
+    if (it.main) { grp(it.main); o[cPath_(it.main + '-1')] = 1; }
+    if (it.group) grp(it.group);
+    grp(it.code);
+  } else if (it.op === 'match') { [it.from, it.to].forEach(function (x) { code(x); grp(norm_(x).replace(/-\d+$/, '')); }); grp(it.fromGroup); grp(it.toGroup); }
+  else if (it.op === 'undo') { code(it.cartonKey); grp(it.group); }
+  else grp(it.code);
+  return Object.keys(o);
+}
+function entryRefs_(e) {
+  if (e.byQty) return refs_({ op: 'qty', code: e.group });
+  if (e.expand) return e.expand.map(function (p) { return cPath_(e.tracking + '-' + p); });
+  return refs_({ op: 'undo', cartonKey: e.key, group: e.group });
+}
+// docs：{ 路徑: 內容文字 }
+function load_(docs, now, set) {
+  var st = {}; DEFAULTS.forEach(function (d) { st[d[0]] = d[1]; }); for (var k in set || {}) st[k] = set[k];
+  var c = { now: now, set: st, log: [], exc: [], dirty: [], fresh: [], gDirty: [], gFresh: [], links: {}, ct: { rows: [] }, gt: { rows: [] }, byKey: {}, bySscc: {}, byGroup: {}, byScan: {}, groups: {} };
+  var obj = function (t, v) { var o = { _r: 1 }; TABS[t].cols.forEach(function (x, i) { o[x[0]] = v[i] == null ? '' : v[i]; }); return o; };
+  Object.keys(docs).forEach(function (p) {
+    if (!docs[p] || !/^[cg]\//.test(p)) return;
+    var d = JSON.parse(docs[p]);
+    if (d.g) c.gt.rows.push(obj('groups', d.g));
+    d.r.forEach(function (v) { c.ct.rows.push(obj('cartons', v)); });
+  });
+  c.ct.rows.forEach(function (r) { index_(c, r); });
+  c.gt.rows.forEach(function (g) { indexG_(c, g); });
+  return c;
+}
+function writes_(c) {
+  var o = {}, touched = {};
+  c.dirty.concat(c.fresh).forEach(function (r) { touched[rowPath_(r)] = r; });
+  c.gDirty.concat(c.gFresh).forEach(function (g) { touched['g/' + enc_(g.code)] = 1; });
+  var gs = {}, rows = {};
+  c.gt.rows.forEach(function (g) { gs['g/' + enc_(g.code)] = g; });
+  c.ct.rows.forEach(function (r) { var p = rowPath_(r); if (touched[p]) (rows[p] = rows[p] || []).push(toRow_('cartons', r)); });
+  Object.keys(touched).forEach(function (p) { o[p] = JSON.stringify(gs[p] ? { g: toRow_('groups', gs[p]), r: rows[p] || [] } : { r: rows[p] || [] }); });
+  Object.keys(c.links).forEach(function (k) { o['a/' + enc_(canon_(k))] = c.links[k]; });
+  c.log.forEach(function (x) { o['l/' + x.id] = JSON.stringify(toRow_('log', x)); });
+  c.exc.forEach(function (x) { o['e/' + x.id] = JSON.stringify(toRow_('exc', x)); });
+  return o;
+}
+var LOG_JSON = TABS.log.cols.length - 1;
+// 處理一個動作。read(路徑清單) 由呼叫的一方在同一個交易內讀取，所以兩部手機不會互相覆蓋
+function replay_(d, id) { var o = JSON.parse(JSON.parse(d)[LOG_JSON] || '{}'); o.id = id; o.replay = true; return o; }
+function run_(docs, raw, now, age, set) {
+  var it = {}; for (var k in raw) it[k] = raw[k];
+  it.id = String(it.id || ''); it.by = String(it.by || ''); it.sscc = sscc_(it.sscc || ''); it.t = now - Math.max(0, age || 0);
+  var f = { scan: doScan_, undo: doUndo_, mode: doMode_, qty: doQty_, match: doMatch_ }[it.op];
+  if (!f || !/^[\w-]{8,60}$/.test(it.id)) return { result: { id: it.id, kind: 'bad', msg: '不明動作' }, writes: {} };
+  var c = load_(docs, now, set), snap = {}; c.ct.rows.forEach(function (r) { snap[r.key] = r.status; });
+  var o = f(c, it), slim = {};
+  o.id = it.id; o.at = fmt_(it.t);
+  for (var j in o) if (j !== 'row' && j !== 'changed') slim[j] = o[j];
+  c.log.push(logRow_(c, it, it.op === 'scan' && it.confirm ? '確認出倉' : ACTIONS[it.op], o.row, o.row ? snap[o.row.key] || '' : '', o.row ? o.row.status : '', o.msg, JSON.stringify(slim)));
+  if (o.row) slim.carton = pack_(o.row);
+  if (o.changed) slim.changed = o.changed.map(pack_);
+  return { result: slim, writes: writes_(c) };
+}
+// 手機畫面用的資料：全部箱、同條碼單和總數
+function view_(docs, now) {
+  var c = load_(docs, now, {}), old = now - 60 * 86400000, t = { expected: 0, arrived: 0, nolist: 0, dispatched: 0 };
+  c.ct.rows.forEach(function (r) {
+    if (r.status === S.EXP) t.expected++;
+    else if (inStock_(r)) { t.arrived++; if (r.status === S.ARRN) t.nolist++; }
+    else if (r.status === S.DIS) t.dispatched++;
+  });
+  return { totals: t, cartons: c.ct.rows.filter(function (r) { return r.status !== S.MERGED && !(r.status === S.DIS && Number(r.disMs) < old); }).map(pack_),
+    groups: c.gt.rows.filter(function (g) { return g.state !== S.MERGED; }).map(function (g) { var n = counts_(c, g); n.courier = g.courier; n.customer = g.customer; n.alias = g.alias; n.source = g.source; return n; }) };
+}
+// WMS 掃描（測試版）— Google 指令碼
+// 資料庫（Firestore）決定狀態；試算表是它的副本。這裡負責：匯入名單、把資料庫的改動抄到試算表。
+// 密碼和資料庫設定不寫在程式內，存放在「指令碼屬性」。
+var TZ = 'Australia/Sydney';
+var PROPS_ = null;   // 一次讀完所有指令碼屬性
+function prop_(k) { if (!PROPS_ || !PROPS_[k]) PROPS_ = PropertiesService.getScriptProperties().getProperties(); return PROPS_[k] || null; }
+function ss_() { return SpreadsheetApp.openById(prop_('SHEET_ID')); }
+function fmt_(ms) { return Utilities.formatDate(new Date(ms), TZ, 'yyyy-MM-dd HH:mm:ss'); }
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+function tab_(ss, t) {
+  var sh = ss.getSheetByName(TABS[t].name), n = TABS[t].cols.length;
+  if (!sh) sh = ss.insertSheet(TABS[t].name);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, sh.getMaxRows(), n).setNumberFormat('@');
+    sh.getRange(1, 1, 1, n).setValues([TABS[t].cols.map(function (c) { return c[1]; })])
+      .setFontWeight('bold').setBackground('#1f2937').setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+function readTab_(ss, t) {
+  // 一次讀完整頁（每多問 Google 一次就慢約 0.1 秒）
+  var sh = ss.getSheetByName(TABS[t].name), cols = TABS[t].cols, v0 = sh ? sh.getDataRange().getValues() : [];
+  if (!v0.length || v0[0].join('') === '') { sh = tab_(ss, t); v0 = [[]]; }
+  var rows = v0.slice(1).map(function (v, i) {
+    var o = { _r: i + 2 };
+    cols.forEach(function (c, j) { o[c[0]] = v[j] == null ? '' : String(v[j]); });
+    return o;
+  });
+  return { sh: sh, t: t, rows: rows };
+}
+function pos_(sh) { return { row: sh.getLastRow() + 1, max: sh.getMaxRows() }; }
+function append_(sh, t, list, at) {
+  if (!list.length) return;
+  at = at || pos_(sh); var start = at.row, m = at.max, n = TABS[t].cols.length, need = start + list.length - 1 - m;
+  if (need > 0) { sh.insertRowsAfter(m, need + 200); sh.getRange(m + 1, 1, need + 200, n).setNumberFormat('@'); }
+  sh.getRange(start, 1, list.length, n).setValues(list.map(function (o) { return toRow_(t, o); }));
+  list.forEach(function (o, i) { o._r = start + i; });
+}
+
+
+// ---------- 資料庫 ----------
+function http_(url, body, token, form) {
+  var o = { method: 'post', muteHttpExceptions: true, contentType: form ? 'application/x-www-form-urlencoded' : 'application/json', payload: form ? body : JSON.stringify(body) };
+  if (token) o.headers = { Authorization: 'Bearer ' + token };
+  var r = UrlFetchApp.fetch(url, o), code = r.getResponseCode(), j = JSON.parse(r.getContentText() || '{}');
+  if (code >= 300) { var e = (Array.isArray(j) ? j[0] : j).error || {}, x = new Error('資料庫 ' + code + ' ' + (e.status || '') + ' ' + (e.message || '')); x.status = e.status; throw x; }
+  return j;
+}
+function cfg_() { return JSON.parse(prop_('FIREBASE') || 'null'); }
+function root_() { return 'projects/' + cfg_().projectId + '/databases/(default)/documents'; }
+function fsUrl_(m) { var c = cfg_(); return (c.emu ? 'http://' + c.emu.host + ':' + c.emu.port : 'https://firestore.googleapis.com') + '/v1/' + root_() + ':' + m; }
+// 指令碼和手機一樣，用同一個密碼登記成一部「裝置」
+function token_() {
+  var ca = CacheService.getScriptCache(), t = ca.get('token'); if (t) return t;
+  var c = cfg_(), b = c.emu ? c.emu.auth + '/' : 'https://', p = PropertiesService.getScriptProperties(), rt = p.getProperty('REFRESH'), r;
+  if (rt) { try { r = http_(b + 'securetoken.googleapis.com/v1/token?key=' + c.apiKey, 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(rt), '', true); r = { idToken: r.id_token, refreshToken: r.refresh_token, localId: r.user_id }; } catch (e) { r = null; } }
+  if (!r) r = http_(b + 'identitytoolkit.googleapis.com/v1/accounts:signUp?key=' + c.apiKey, { returnSecureToken: true });
+  p.setProperty('REFRESH', r.refreshToken);
+  if (!p.getProperty('KEY_SET')) {   // 第一次：把密碼寫入資料庫（只可以寫一次）
+    try { http_(fsUrl_('commit'), { writes: [{ update: { name: root_() + '/priv/key', fields: { key: { stringValue: prop_('KEY') } } }, currentDocument: { exists: false } }] }, r.idToken); } catch (e) { if (!/ALREADY_EXISTS|FAILED_PRECONDITION|PERMISSION_DENIED/.test(e.status)) throw e; }
+    p.setProperty('KEY_SET', '1');
+  }
+  http_(fsUrl_('commit'), { writes: [{ update: { name: root_() + '/dev/' + r.localId, fields: { key: { stringValue: prop_('KEY') } } }, updateTransforms: [{ fieldPath: 'seen', setToServerValue: 'REQUEST_TIME' }] }] }, r.idToken);
+  ca.put('token', r.idToken, 3000); return r.idToken;
+}
+function fs_(m, body) { return http_(fsUrl_(m), body, token_()); }
+function write_(p, d, more) {
+  var f = { d: { stringValue: d } }; if (/^e\//.test(p)) f.open = { booleanValue: true };
+  for (var k in more || {}) f[k] = more[k];
+  return { update: { name: root_() + '/' + p, fields: f }, updateTransforms: [{ fieldPath: 'u', setToServerValue: 'REQUEST_TIME' }] };
+}
+function get_(paths, tx, into) {
+  for (var i = 0; i < paths.length; i += 300) {
+    fs_('batchGet', { documents: paths.slice(i, i + 300).map(function (p) { return root_() + '/' + p; }), transaction: tx }).forEach(function (x) {
+      if (x.found) into[x.found.name.slice(root_().length + 1)] = x.found.fields.d.stringValue; else if (x.missing) into[x.missing.slice(root_().length + 1)] = '';
+    });
+  }
+  return into;
+}
+// 在一個交易內讀取、計算、寫入；同一時間有手機掃描同一箱的話會重新計算
+function tx_(paths, fn) {
+  for (var n = 0; ; n++) {
+    var tx = fs_('beginTransaction', {}).transaction;
+    try {
+      var docs = get_(paths, tx, {}), more = {};
+      paths.forEach(function (p) { if (p[0] === 'a' && docs[p] && docs[docs[p]] === undefined) more[docs[p]] = 1; });
+      get_(Object.keys(more), tx, docs);
+      var o = fn(docs), w = Object.keys(o.writes).map(function (p) { return write_(p, o.writes[p]); });
+      fs_('commit', { writes: w, transaction: tx }); return o.result;
+    } catch (e) {
+      try { fs_('rollback', { transaction: tx }); } catch (x) { /* 已經結束 */ }
+      if (e.status !== 'ABORTED' || n >= 5) throw e;
+      Utilities.sleep(300 * (n + 1));
+    }
+  }
+}
+function put_(p, d) { fs_('commit', { writes: [write_(p, d)] }); }
+function query_(col, filter, order, max, after) {
+  return fs_('runQuery', { structuredQuery: { from: [{ collectionId: col }], where: { fieldFilter: filter }, orderBy: order ? [{ field: { fieldPath: order } }, { field: { fieldPath: '__name__' } }] : undefined, limit: max,
+    startAt: after ? { values: [{ timestampValue: after.u }, { referenceValue: root_() + '/' + col + '/' + after.id }], before: false } : undefined } })
+    .filter(function (x) { return x.document; }).map(function (x) { var f = x.document.fields; return { id: x.document.name.split('/').pop(), d: f.d.stringValue, u: f.u.timestampValue }; });
+}
+
+// ---------- 資料庫 → 試算表 ----------
+// 每次只取上次之後有改動的資料。多取前兩分鐘，重複的會略過
+function changes_(col) {
+  var from = prop_('CUR_' + col) || '1970-01-01T00:00:00Z', out = [], got, last, cur = new Date(Math.max(0, Date.parse(from.slice(0, 19) + 'Z') - 120000)).toISOString();
+  do { got = query_(col, { field: { fieldPath: 'u' }, op: 'GREATER_THAN', value: { timestampValue: cur } }, 'u', 500, last); out = out.concat(got); last = got[got.length - 1]; } while (got.length === 500);
+  return { rows: out, cur: out.length ? out[out.length - 1].u : from };
+}
+function upsert_(ss, t, list) {   // 以第一欄為準：有就更新，沒有就加在最後
+  if (!list.length) return 0;
+  var tb = readTab_(ss, t), n = TABS[t].cols.length, id = TABS[t].cols[0][0], at = {}, fresh = [], ch = [];
+  tb.rows.forEach(function (r) { at[r[id]] = r; });
+  list.forEach(function (v) {
+    var o = {}; TABS[t].cols.forEach(function (c, i) { o[c[0]] = v[i]; });
+    var r = at[o[id]]; if (!r) { at[o[id]] = o; fresh.push(o); return; }
+    if (toRow_(t, r).join('\u0001') === toRow_(t, o).join('\u0001')) return;
+    for (var k in o) r[k] = o[k]; if (r._r) ch.push(r);
+  });
+  if (ch.length > 25) tb.sh.getRange(2, 1, tb.rows.length, n).setValues(tb.rows.map(function (r) { return toRow_(t, r); }));
+  else ch.forEach(function (r) { tb.sh.getRange(r._r, 1, 1, n).setValues([toRow_(t, r)]); });
+  append_(tb.sh, t, fresh); return ch.length + fresh.length;
+}
+function addNew_(ss, t, list) {   // 記錄只加不改，已有的 ID 略過
+  if (!list.length) return 0;
+  var sh = tab_(ss, t), idc = TABS[t].cols.map(function (c) { return c[0]; }).indexOf('id') + 1, last = sh.getLastRow(), from = Math.max(2, last - 3000), have = {};
+  if (last > 1) sh.getRange(from, idc, last - from + 1, 1).getValues().forEach(function (r) { have[r[0]] = 1; });
+  var rows = list.filter(function (v) { var k = v[idc - 1]; if (have[k]) return false; return (have[k] = 1); }).map(function (v) { var o = {}; TABS[t].cols.forEach(function (c, i) { o[c[0]] = v[i]; }); return o; });
+  append_(sh, t, rows); return rows.length;
+}
+function sync_() {
+  if (!cfg_()) return { ok: false, error: '未設定資料庫' };
+  var ss = ss_(), c = changes_('c'), g = changes_('g'), l = changes_('l'), e = changes_('e'), cs = [], gs = [], n;
+  var P = function (x) { return JSON.parse(x.d); };
+  c.rows.forEach(function (x) { cs = cs.concat(P(x).r); });
+  g.rows.forEach(function (x) { var d = P(x); cs = cs.concat(d.r); if (d.g) gs.push(d.g); });
+  n = upsert_(ss, 'cartons', cs) + upsert_(ss, 'groups', gs) + addNew_(ss, 'log', l.rows.map(P)) + addNew_(ss, 'exc', e.rows.map(P));
+  // 在試算表「異常」填了處理狀況，手機就不再顯示
+  var open = query_('e', { field: { fieldPath: 'open' }, op: 'EQUAL', value: { booleanValue: true } });
+  if (open.length) {
+    var done = {}; readTab_(ss, 'exc').rows.forEach(function (r) { if (r.done) done[r.id] = r; });
+    var w = open.filter(function (x) { return done[x.id]; }).map(function (x) { return write_('e/' + x.id, JSON.stringify(toRow_('exc', done[x.id])), { open: { booleanValue: false } }); });
+    if (w.length) fs_('commit', { writes: w });
+  }
+  SpreadsheetApp.flush();
+  // 全部寫好才記下位置；中途出錯的話，下次會重做
+  var p = {}; [['c', c], ['g', g], ['l', l], ['e', e]].forEach(function (x) { p['CUR_' + x[0]] = x[1].cur; });
+  PropertiesService.getScriptProperties().setProperties(p); PROPS_ = null;
+  return { ok: true, changed: n };
+}
+
+// ---------- 連接資料庫（只執行一次；先在指令碼屬性填入 FIREBASE_PROJECT） ----------
+function connectDb() {
+  var id = prop_('FIREBASE_PROJECT'), api = function (p) {
+    var r = UrlFetchApp.fetch('https://firebase.googleapis.com/v1beta1/projects/' + id + '/webApps' + p, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-User-Project': id } });
+    var j = JSON.parse(r.getContentText()); if (j.error) throw new Error('Firebase ' + j.error.code + ' ' + j.error.message); return j;
+  };
+  var c = api('/' + api('').apps[0].appId + '/config');   // 直接向 Google 取得設定，不用人手抄寫
+  PropertiesService.getScriptProperties().setProperty('FIREBASE', JSON.stringify({ apiKey: c.apiKey, projectId: c.projectId, appId: c.appId })); PROPS_ = null;
+  token_(); put_('s/imports', JSON.stringify(impList_(ss_()))); console.log('connected ' + c.projectId);
+}
+
+// ---------- 由舊的試算表搬到資料庫（只執行一次） ----------
+function seedDb() {
+  var ss = ss_(), w = {}, rows = {}, r = locked_(function () {
+    readTab_(ss, 'cartons').rows.forEach(function (x) { var p = rowPath_(x); (rows[p] = rows[p] || []).push(toRow_('cartons', x)); });
+    readTab_(ss, 'groups').rows.forEach(function (g) { var p = 'g/' + enc_(g.code); w[p] = JSON.stringify({ g: toRow_('groups', g), r: rows[p] || [] }); delete rows[p]; if (g.alias) w['a/' + enc_(canon_(g.alias))] = p; });
+    for (var p in rows) { w[p] = JSON.stringify({ r: rows[p] }); }
+    readTab_(ss, 'cartons').rows.forEach(function (x) { if (x.alias && !(x.group && !x.piece)) w['a/' + enc_(canon_(x.alias))] = rowPath_(x); });
+    readTab_(ss, 'log').rows.forEach(function (x) { if (x.id) w['l/' + x.id] = JSON.stringify(toRow_('log', x)); });
+    var set = {}; DEFAULTS.forEach(function (d) { set[d[0]] = d[1]; }); readTab_(ss, 'settings').rows.forEach(function (x) { if (x.name && x.value !== '') set[x.name] = x.value; });
+    w['s/settings'] = JSON.stringify(set); w['s/imports'] = JSON.stringify(impList_(ss));
+    var ks = Object.keys(w), done = 0;
+    for (var i = 0; i < ks.length; i += 200) {
+      var part = ks.slice(i, i + 200), have = get_(part, undefined, {});   // 已經在資料庫的不會覆蓋
+      part = part.filter(function (k) { return !have[k]; }); if (!part.length) continue;
+      fs_('commit', { writes: part.map(function (k) { return write_(k, w[k]); }) }); done += part.length;
+    }
+    readTab_(ss, 'exc').rows.forEach(function (x) { if (x.id && !x.done && !get_(['e/' + x.id], undefined, {})['e/' + x.id]) { put_('e/' + x.id, JSON.stringify(toRow_('exc', x))); done++; } });
+    return { ok: true, total: ks.length, written: done };
+  });
+  console.log(JSON.stringify(r)); return r;
+}
+
+// ---------- 對外接口 ----------
+function impList_(ss) { return readTab_(ss, 'imports').rows.slice(-20).reverse().map(function (r) { return { at: r.at, file: r.file, result: r.result, added: r.added, matched: r.matched, skipped: r.skipped, failed: r.failed, reasons: r.reasons, by: r.by }; }); }
+function locked_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok: false, error: 'busy' };
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+function doGet() { return out_({ ok: true, msg: 'WMS 測試版運作正常' }); }
+function doPost(e) {
+  var b;
+  try { b = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: 'bad json' }); }
+  if (!prop_('KEY') || b.key !== prop_('KEY')) return out_({ ok: false, error: 'key' });
+  try {
+    if (b.op === 'config') return out_({ ok: !!cfg_(), error: '未設定資料庫', firebase: cfg_(), folder: prop_('FOLDER_URL') || '' });
+    if (b.op === 'sync') return out_(locked_(sync_));
+    if (b.op === 'import') { var r = importAll_(String(b.by || ''), true); locked_(sync_); return out_({ ok: true, imported: r }); }
+    return out_({ ok: false, error: '請關閉 App 再重新打開，更新到新版本' });
+  } catch (err) { return out_({ ok: false, error: String(err && err.message || err) }); }
+}
+// ---------- 匯入名單 ----------
+var HEADS = {
+  tracking: ['單號', '单号', '運單號', '运单号', '快遞單號', '快递单号', '物流單號', '物流单号', '追蹤號', '追蹤號碼', '追踪号', '跟踪号', '追踪号码', '轉單號', '转单号', 'transfernumber', 'transferno', '條碼', '条码', 'tracking', 'trackingno', 'trackingnumber', 'trackingnum', 'trackingid', 'connote', 'connoteno', 'connotenumber', 'connoteid', 'consignment', 'consignmentno', 'consignmentnumber', 'waybill', 'waybillno', 'waybillnumber', 'barcode', 'articleid', 'labelnumber'],
+  sscc: ['sscc', '箱碼', '箱码'],
+  piece: ['件號', '件号', '箱號', '箱号', 'piece', 'pieceno', 'piecenumber', 'cartonno', 'cartonnumber', 'carton', 'boxno', 'boxnumber'],
+  qty: ['箱數', '箱数', '件數', '件数', '數量', '数量', '總箱數', '总箱数', '總件數', '总件数', '預計箱數', '预计箱数', 'qty', 'quantity', 'cartons', 'ctns', 'ctn', 'pieces', 'pcs', 'boxes', 'cartonqty', 'expectedqty', 'expectedquantity', 'totalcartons'],
+  courier: ['物流公司', '快遞公司', '快递公司', '物流', '承運商', '承运商', 'courier', 'carrier', 'couriername', 'couriercompany'],
+  customer: ['客戶', '客户', '客戶名稱', '客户名称', '客人', 'customer', 'customername', 'client', 'clientname'],
+  remark: ['備註', '备注', '說明', '说明', 'remark', 'remarks', 'note', 'notes', 'comment', 'comments']
+};
+function headKey_(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s._\-\/#:：()（）*\ufeff]+/g, ''); }
+function findHead_(rows) {
+  for (var i = 0; i < Math.min(rows.length, 20); i++) {
+    var m = {};
+    rows[i].forEach(function (v, j) { var h = headKey_(v); if (h) for (var k in HEADS) if (m[k] == null && HEADS[k].indexOf(h) >= 0) { m[k] = j; break; } });
+    if (m.tracking == null && m.sscc != null) m.tracking = m.sscc;
+    if (m.tracking != null) return { row: i, map: m };
+  }
+  // 沒有標題列：第一欄全部是認得的號碼就接受
+  var col = rows.filter(function (r) { return norm_(r[0]); });
+  if (col.length && col.every(function (r) { return LabelRules.classify(norm_(r[0])).ok || LabelRules.mainLabel(norm_(r[0])); })) return { row: -1, map: { tracking: 0 } };
+  return null;
+}
+// 儲存格 → 文字。數字超過 15 位時 Excel 已經改掉尾數，不可以匯入
+function cell_(v) {
+  if (typeof v === 'number') {
+    if (Math.abs(v) >= 1e15) return { bad: '號碼在 Excel 是數字格式，超過 15 位的尾數已遺失，請改為文字格式' };
+    return { v: String(v) };
+  }
+  if (v instanceof Date) return { v: '', bad: '號碼變成了日期，請改為文字格式' };
+  var s = String(v == null ? '' : v).trim();
+  if (/^\d(\.\d+)?E\+\d+$/i.test(s)) return { bad: '號碼變成了科學記號（' + s + '），數字已遺失，請改為文字格式' };
+  return { v: s };
+}
+function parseRow_(get) {
+  var tc = get('tracking'); if (tc.bad) return { err: tc.bad };
+  var T = norm_(tc.v).replace(/^'/, ''), pc = get('piece'), P = norm_(pc.v), Q = Math.floor(Number(get('qty').v)) || 0;
+  if (!T) return { err: '沒有單號' };
+  if (Q < 0 || Q > 2000) return { err: '箱數不正確' };
+  var e = { tracking: T, piece: '', qty: Q, courier: get('courier').v || '', customer: get('customer').v || '', remark: get('remark').v || '' };
+  var sc = get('sscc'); if (sc.bad) return { err: sc.bad };
+  var s = sscc_(sc.v) || sscc_(P) || sscc_(T), r = LabelRules.classify(T), ml = LabelRules.mainLabel(T), pn = /^\d{1,4}$/.test(P) ? parseInt(P, 10) : 0;
+  function co(x) { if (!e.courier) e.courier = x; return e; }
+  if (s) { e.key = s; e.sscc = s; if (sscc_(T)) e.tracking = s; else e.group = T; return co('Team Global Express'); }
+  var qs = T.match(/^(MF\d{7}|QS\d{6})-(\d{1,3})$/);
+  if (qs) { e.key = T; e.tracking = qs[1]; e.group = qs[1]; e.piece = String(parseInt(qs[2], 10)); return co('啟順'); }
+  if (r.ok && r.ocrCarton) { e.group = T; e.byQty = true; if (pn) { e.piece = String(pn); e.key = T + '-' + pn; } return co('啟順'); }
+  if (r.ok && r.company === '啟順') { e.key = r.code; e.tracking = r.main; e.group = r.main; e.piece = r.piece; return co('啟順'); }
+  if (r.ok && r.company === 'Team Global Express') { e.group = r.code; e.tracking = r.code; e.byQty = true; return co(r.company); }
+  if (r.ok) {
+    e.key = r.code; e.tracking = r.record; e.piece = r.piece || P;
+    if (Q > 1 && !r.piece) e.warn = '這個號碼只代表一箱，箱數 ' + Q + ' 沒有使用';
+    return co(r.company);
+  }
+  if (ml) {
+    var pad = function (n) { return ml.single.length === 3 ? ('00' + n).slice(-3) : String(n); };
+    co(ml.company);
+    if (!pn && Q > 1) { e.expand = []; for (var i = 1; i <= Q; i++) e.expand.push(pad(i)); return e; }
+    e.piece = pad(pn || 1); e.key = T + '-' + e.piece; if (pn) e.tracking = e.key; return e;
+  }
+  if (!/^[A-Z0-9][A-Z0-9\-_\/.]{3,49}$/.test(T)) return { err: '單號格式不正確（' + T.slice(0, 30) + '）' };
+  if (pn) { e.key = T + '-' + P; e.piece = P; return e; }
+  if (Q > 1 && /^T6/i.test(e.courier)) { e.expand = []; for (var k = 1; k <= Q; k++) e.expand.push(String(k)); return e; }
+  if (Q > 1) { e.group = T; e.byQty = true; return e; }
+  e.key = T; return e;
+}
+function parseTable_(rows) {
+  var h = findHead_(rows); if (!h) return null;
+  var out = { entries: [], errs: [] };
+  for (var i = h.row + 1; i < rows.length; i++) {
+    var row = rows[i];
+    if (!row.some(function (v) { return String(v == null ? '' : v).trim(); })) continue;
+    var e = parseRow_(function (k) { return h.map[k] == null ? { v: '' } : cell_(row[h.map[k]]); });
+    if (e.err) out.errs.push('第 ' + (i + 1) + ' 行：' + e.err); else { e.line = i + 1; out.entries.push(e); }
+  }
+  return out;
+}
 
 // ---------- 讀檔 ----------
 function unxml_(s) { return s.replace(/&#x([0-9a-f]+);/gi, function (_, h) { return String.fromCodePoint(parseInt(h, 16)); }).replace(/&#(\d+);/g, function (_, d) { return String.fromCodePoint(Number(d)); }).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'); }
@@ -939,18 +995,30 @@ function importOne_(f, upd, by) {
     if (err) { rec.result = '失敗'; rec.failed = 1; notes = [err]; }
     else if (dup) { rec.result = '略過'; rec.skipped = parsed.entries.length; notes = ['同一個檔案已在 ' + dup.at + ' 匯入（' + dup.file + '）']; }
     else {
-      var c = ctx_(now), n = applyList_(c, parsed.entries, rec.file, by);
-      commit_(c);
+      var n = applyDb_(parsed.entries, rec.file, by);
       rec.added = n.added; rec.matched = n.matched; rec.skipped = n.skipped; rec.failed = parsed.errs.length; notes = parsed.errs.concat(n.notes);
       rec.result = parsed.errs.length ? '完成（有失敗）' : '完成';
     }
     rec.reasons = notes.slice(0, 60).join('\n') + (notes.length > 60 ? '\n…另外 ' + (notes.length - 60) + ' 項' : '');
-    append_(t.sh, 'imports', [rec]); SpreadsheetApp.flush(); CacheService.getScriptCache().removeAll(['imports', 'exc']);
+    append_(t.sh, 'imports', [rec]); SpreadsheetApp.flush(); put_('s/imports', JSON.stringify(impList_(ss)));
     return rec;
   });
   return done.ok === false ? { file: rec.file, result: '稍後重試', reasons: '系統忙碌' } : done;
 }
-function autoImport() { importAll_('自動', false); }
+function autoImport() { importAll_('自動', false); locked_(sync_); }
+// 同一張單的箱放在同一個交易；大名單分批處理
+function applyDb_(entries, src, by) {
+  var units = {}, order = [], total = { added: 0, matched: 0, skipped: 0, notes: [] }, batch = [], n = 0;
+  entries.forEach(function (e) { var k = e.group || canon_(e.tracking); if (!units[k]) { units[k] = []; order.push(k); } units[k].push(e); });
+  var flush = function () {
+    if (!batch.length) return; var list = batch, refs = {}; batch = []; n = 0;
+    list.forEach(function (e) { entryRefs_(e).forEach(function (p) { refs[p] = 1; }); });
+    var r = tx_(Object.keys(refs), function (docs) { var c = load_(docs, Date.now(), {}), x = applyList_(c, list, src, by); return { result: x, writes: writes_(c) }; });
+    total.added += r.added; total.matched += r.matched; total.skipped += r.skipped; total.notes = total.notes.concat(r.notes);
+  };
+  order.forEach(function (k) { batch = batch.concat(units[k]); n += units[k].reduce(function (s, e) { return s + (e.expand ? e.expand.length : 1); }, 0); if (n >= 200) flush(); });
+  flush(); return total;
+}
 
 // ---------- 第一次設定（在編輯器按 Run 執行一次） ----------
 function setup() {
@@ -963,8 +1031,6 @@ function setup() {
   append_(t.sh, 'settings', DEFAULTS.filter(function (d) { return !t.rows.some(function (r) { return r.name === d[0]; }); }).map(function (d) { return { name: d[0], value: d[1], note: d[2] }; }));
   ScriptApp.getProjectTriggers().forEach(function (x) { if (/^(autoImport|sheetChanged)$/.test(x.getHandlerFunction())) ScriptApp.deleteTrigger(x); });
   ScriptApp.newTrigger('autoImport').timeBased().everyMinutes(5).create();
-  ScriptApp.newTrigger('sheetChanged').forSpreadsheet(ss).onChange().create();   // 有人直接改試算表時，丟掉快取
-  snapDrop_();
 }
 // ---------- 測試工具（只用於測試版） ----------
 // 把試算表副本「入貨明細」的號碼抄成一個名單檔，放入匯入資料夾。只抄號碼，不抄舊的掃描時間。
