@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v3';
+  var APP_VERSION = '測試 v4';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', state: 'wmsTest.state.v1' };
   function load(key, fallback) {
@@ -229,6 +229,11 @@
 
   // ---------- 掃描 ----------
   var seen = {}, lastOkAt = 0, lastPriorityAt = 0, lastMsgKey = '', lastMsgAt = 0, lastShown = '', tgeModeUntil = 0, TGE_PREFIX = '906503000';
+  // 等試算表回覆時，先顯示手機已有的資料（只供參考，不是結果）
+  function hint(it) {
+    var k = canon(it.code), c = null; cartons.forEach(function (x) { if (canon(x.key) === k) c = x; });
+    return c ? '名單資料：' + esc([c.status, c.customer].filter(Boolean).join('　')) : isListed(it.code) ? '在名單內' : '不在名單內';
+  }
   function holdKey(it) { return it.sscc || canon(it.code); }
   function submit(it, source) {
     if (!settings.operator) { openSettings(); return; }
@@ -238,7 +243,7 @@
     if (now - was < gap) return;
     it.op = 'scan'; it.source = { camera: '相機', scanner: '掃描槍', manual: '手動' }[source] || source;
     var label = it.sscc ? it.code + '（箱碼尾 ' + it.sscc.slice(-6) + '）' : it.code;
-    if (enqueue(it, label)) { var h = histOf(it.id); if (h && h.kind === 'busy') { lastShown = it.id; showResult('busy', '處理中', label); beep('tick'); } else if (h && h.kind === 'wait') { showResult('warn', '待確認', label, '沒有網絡，未算到倉或出倉。連線後會自動送出。'); beep('warn'); } }
+    if (enqueue(it, label)) { var h = histOf(it.id); if (h && h.kind === 'busy') { lastShown = it.id; showResult('busy', '處理中', label, hint(it)); beep('tick'); } else if (h && h.kind === 'wait') { showResult('warn', '待確認', label, '沒有網絡，未算到倉或出倉。連線後會自動送出。'); beep('warn'); } }
   }
   function handleScan(raw, source) {
     var now = Date.now(), r = LabelRules.classify(raw), cam = source === 'camera';
@@ -437,6 +442,7 @@
   var refreshing = false, rTimer;
   function refresh() {
     if (refreshing || !settings.url || navigator.onLine === false) return Promise.resolve();
+    if (queue.length) { refreshSoon(); return Promise.resolve(); }   // 先讓掃描送完
     refreshing = true; var seq = resultSeq();
     return post({ op: 'state' }).then(function (r) { if (seq === resultSeq()) setDb(r); else refreshSoon(); }).catch(function (e) { console.warn(e); if (/密碼/.test(e.message)) toast(e.message); }).finally(function () { refreshing = false; });
   }

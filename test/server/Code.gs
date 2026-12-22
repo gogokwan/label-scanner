@@ -273,7 +273,8 @@ var DEFAULTS = [
 ];
 
 // ---------- 基本工具 ----------
-function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
+var PROPS_ = null;   // 一次讀完所有指令碼屬性
+function prop_(k) { if (!PROPS_ || !PROPS_[k]) PROPS_ = PropertiesService.getScriptProperties().getProperties(); return PROPS_[k] || null; }
 function ss_() { return SpreadsheetApp.openById(prop_('SHEET_ID')); }
 function fmt_(ms) { return Utilities.formatDate(new Date(ms), TZ, 'yyyy-MM-dd HH:mm:ss'); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
@@ -314,26 +315,54 @@ function append_(sh, t, list) {
 }
 
 // ---------- 一次處理的資料（讀入 → 修改 → 寫回） ----------
-function ctx_(now) {
-  var ss = ss_(), c = { ss: ss, now: now, log: [], exc: [], dirty: [], fresh: [], gDirty: [], gFresh: [] };
-  c.ct = readTab_(ss, 'cartons'); c.gt = readTab_(ss, 'groups');
+// 速度：讀整張試算表很慢，所以把庫存和同條碼單的副本放在快取。試算表仍然是準的：
+// 寫入之前會先看試算表那一行是否和副本一樣，不一樣（有人直接改過）就丟掉副本，重新讀試算表再計算。
+var SNAP = { ttl: 21600, size: 90000 }, STALE = 'STALE';
+function snapGet_() {
+  try {
+    var ca = CacheService.getScriptCache(), m = ca.get('snap'); if (!m) return null;
+    m = JSON.parse(m); var ks = []; for (var i = 0; i < m.n; i++) ks.push('snap:' + m.v + ':' + i);
+    var got = ca.getAll(ks), z = ks.map(function (k) { return got[k] || ''; }).join(''); if (z.length !== m.len) return null;
+    return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip')).getDataAsString('UTF-8'));
+  } catch (e) { return null; }
+}
+function snapPut_(c) {
+  try {
+    var ca = CacheService.getScriptCache(), v = Utilities.getUuid().slice(0, 8), o = {};
+    var z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify({ c: c.ct.rows.map(function (r) { return toRow_('cartons', r); }), g: c.gt.rows.map(function (r) { return toRow_('groups', r); }) }), 'text/plain')).getBytes());
+    var n = Math.ceil(z.length / SNAP.size); if (n > 40) return;
+    for (var i = 0; i < n; i++) o['snap:' + v + ':' + i] = z.slice(i * SNAP.size, (i + 1) * SNAP.size);
+    ca.putAll(o, SNAP.ttl); ca.put('snap', JSON.stringify({ v: v, n: n, len: z.length }), SNAP.ttl);
+  } catch (e) { snapDrop_(); }
+}
+function snapDrop_() { CacheService.getScriptCache().removeAll(['snap', 'imports', 'exc', 'settings']); }
+// 有人直接改試算表時由 Google 觸發
+function sheetChanged() { locked_(snapDrop_); }
+
+function ctx_(now, useSnap, snapOnly) {
+  var ss = null, c = { now: now, log: [], exc: [], dirty: [], fresh: [], gDirty: [], gFresh: [], ss: function () { return ss || (ss = ss_()); } }, sn = useSnap ? snapGet_() : null;
+  if (snapOnly && !sn) return null;
+  var obj = function (t) { return function (v, i) { var o = { _r: i + 2 }; TABS[t].cols.forEach(function (x, j) { o[x[0]] = v[j]; }); if (sn) o._o = v; return o; }; };
+  c.snap = !!sn;
+  if (sn) { c.ct = { rows: sn.c.map(obj('cartons')) }; c.gt = { rows: sn.g.map(obj('groups')) }; }
+  else { c.ct = readTab_(c.ss(), 'cartons'); c.gt = readTab_(c.ss(), 'groups'); }
+  c.nCt = c.ct.rows.length; c.nGt = c.gt.rows.length;
   c.byKey = {}; c.bySscc = {}; c.byGroup = {}; c.byScan = {}; c.groups = {};
   c.ct.rows.forEach(function (r) { index_(c, r); });
   c.gt.rows.forEach(function (g) { indexG_(c, g); });
   c.set = JSON.parse(cached_('settings', function () {
     var o = {}; DEFAULTS.forEach(function (d) { o[d[0]] = d[1]; });
-    readTab_(ss, 'settings').rows.forEach(function (r) { if (r.name && r.value !== '') o[r.name] = r.value; });
+    readTab_(c.ss(), 'settings').rows.forEach(function (r) { if (r.name && r.value !== '') o[r.name] = r.value; });
     return JSON.stringify(o);
   }));
   return c;
 }
-// 設定和異常數量不用每次掃描都讀，最多記住 60 秒（直接改試算表的話，最遲 60 秒後生效）
+// 設定、異常和匯入記錄不用每次都讀，最多記住 60 秒（直接改試算表的話，最遲 60 秒後生效）
 function cached_(k, make) {
   var ca = CacheService.getScriptCache(), v = ca.get(k);
-  if (v == null) { v = make(); ca.put(k, v, 60); }
+  if (v == null) { v = make(); try { ca.put(k, v, 60); } catch (e) { /* 太大就不記住 */ } }
   return v;
 }
-function excCount_(ss) { return String(readTab_(ss, 'exc').rows.filter(function (r) { return r.content && !r.done; }).length); }
 function index_(c, r) {
   if (r.status === S.MERGED) return;
   c.byKey[canon_(r.key)] = r;
@@ -355,15 +384,26 @@ function addGroup_(c, o, by) {
   if (!g.mode) g.mode = M.IN;
   c.gt.rows.push(g); c.gFresh.push(g); indexG_(c, g); touchG_(c, g, by); return g;
 }
+// 副本和試算表對照：要改的行必須和副本一樣，要新增的位置必須是空的
+function same_(sh, t, dirty, nFresh, count) {
+  var n = TABS[t].cols.length;
+  if (dirty.some(function (r) { return sh.getRange(r._r, 1, 1, n).getValues()[0].map(String).join('\u0001') !== r._o.join('\u0001'); })) return false;
+  return !nFresh || sh.getLastRow() === count + 1;
+}
 function commit_(c) {
-  var n = TABS.cartons.cols.length, gn = TABS.groups.cols.length;
-  c.dirty.forEach(function (r) { c.ct.sh.getRange(r._r, 1, 1, n).setValues([toRow_('cartons', r)]); });
-  append_(c.ct.sh, 'cartons', c.fresh);
-  c.gDirty.forEach(function (g) { c.gt.sh.getRange(g._r, 1, 1, gn).setValues([toRow_('groups', g)]); });
-  append_(c.gt.sh, 'groups', c.gFresh);
-  if (c.exc.length) { append_(tab_(c.ss, 'exc'), 'exc', c.exc); CacheService.getScriptCache().remove('exc'); }
-  if (c.log.length) append_(tab_(c.ss, 'log'), 'log', c.log);
-  SpreadsheetApp.flush();
+  var n = TABS.cartons.cols.length, gn = TABS.groups.cols.length, ca = CacheService.getScriptCache();
+  var hasC = c.dirty.length || c.fresh.length, hasG = c.gDirty.length || c.gFresh.length, get = function (t) { return c.snap ? c.ss().getSheetByName(TABS[t].name) : tab_(c.ss(), t); };
+  var cs = hasC && get('cartons'), gs = hasG && get('groups');
+  if (c.snap && ((hasC && (!cs || !same_(cs, 'cartons', c.dirty, c.fresh.length, c.nCt))) || (hasG && (!gs || !same_(gs, 'groups', c.gDirty, c.gFresh.length, c.nGt))))) { snapDrop_(); throw new Error(STALE); }
+  if (hasC || hasG) ca.remove('snap');   // 寫到一半出錯時，下次一定重新讀試算表
+  c.dirty.forEach(function (r) { cs.getRange(r._r, 1, 1, n).setValues([toRow_('cartons', r)]); });
+  if (c.fresh.length) append_(cs, 'cartons', c.fresh);
+  c.gDirty.forEach(function (g) { gs.getRange(g._r, 1, 1, gn).setValues([toRow_('groups', g)]); });
+  if (c.gFresh.length) append_(gs, 'groups', c.gFresh);
+  if (c.exc.length) { append_(tab_(c.ss(), 'exc'), 'exc', c.exc); ca.remove('exc'); }
+  if (c.log.length) append_(get('log') || tab_(c.ss(), 'log'), 'log', c.log);
+  if (hasC || hasG || c.exc.length || c.log.length) SpreadsheetApp.flush();
+  if (hasC || hasG || !c.snap) snapPut_(c);
 }
 
 // ---------- 掃描規則 ----------
@@ -563,8 +603,16 @@ function logRow_(c, it, action, r, before, after, msg, json, id) {
     by: it.by, batch: it.batch, source: it.source, offline: it.offline ? '是' : '', note: it.note || '', id: id || it.id, json: json };
 }
 function runItems_(items, sentAt, now) {
-  var c = ctx_(now), logSh = tab_(c.ss, 'log'), idCol = TABS.log.cols.map(function (x) { return x[0]; }).indexOf('id') + 1, done = {}, cache = CacheService.getScriptCache(), recentIds = cache.getAll(items.map(function (x) { return 'id:' + x.id; }));
+  try { return runItems1_(items, sentAt, now, true); }
+  catch (e) { if (String(e && e.message) !== STALE) throw e; return runItems1_(items, sentAt, now, false); }
+}
+function runItems1_(items, sentAt, now, useSnap) {
+  var c = ctx_(now, useSnap), idCol = TABS.log.cols.map(function (x) { return x[0]; }).indexOf('id') + 1, done = {}, cache = CacheService.getScriptCache(), recentIds = cache.getAll(items.map(function (x) { return 'id:' + x.id; })), logSh = null;
   for (var ck in recentIds) recentIds[ck.slice(3)] = 1;
+  var find = function (id) {
+    logSh = logSh || tab_(c.ss(), 'log'); var last = logSh.getLastRow();
+    return last > 1 && logSh.getRange(2, idCol, last - 1, 1).createTextFinder(id).matchEntireCell(true).findNext();
+  };
   var results = items.map(function (raw) {
     var it = {}; for (var k in raw) it[k] = raw[k];
     it.id = String(it.id || ''); it.by = String(it.by || ''); it.sscc = sscc_(it.sscc || '');
@@ -572,7 +620,7 @@ function runItems_(items, sentAt, now) {
     // 重送的掃描：回覆上次的結果，不會再計一次
     if (done[it.id]) return done[it.id];
     // 手機說是第一次送出，而且最近也沒有處理過，就不用查記錄（瀏覽器自己也可能重送，所以兩樣都要看）
-    var hit = (it.retry !== false || recentIds[it.id]) && logSh.getLastRow() > 1 && logSh.getRange(2, idCol, logSh.getLastRow() - 1, 1).createTextFinder(it.id).matchEntireCell(true).findNext();
+    var hit = (it.retry !== false || recentIds[it.id]) && find(it.id);
     if (hit) { var old = JSON.parse(logSh.getRange(hit.getRow(), idCol + 1).getValue() || '{}'); old.id = it.id; old.replay = true; return (done[it.id] = old); }
     // 用手機「掃描到送出」相隔的時間計算，手機時鐘或時區不準也不影響
     var age = Math.max(0, Number(sentAt) - Number(it.ts)) || 0; it.t = now - age;
@@ -613,13 +661,24 @@ function totals_(c) {
     else if (inStock_(r)) { t.arrived++; if (r.status === S.ARRN) t.nolist++; }
     else if (r.status === S.DIS) t.dispatched++;
   });
-  t.exceptions = Number(cached_('exc', function () { return excCount_(c.ss); }));
+  t.exceptions = excList_(c).n;
   return t;
 }
-function state_(now) {
-  var c = ctx_(now), old = now - 60 * 86400000;
-  var imp = readTab_(c.ss, 'imports').rows.slice(-20).reverse().map(function (r) { return { at: r.at, file: r.file, result: r.result, added: r.added, matched: r.matched, skipped: r.skipped, failed: r.failed, reasons: r.reasons, by: r.by }; });
-  var ex = readTab_(c.ss, 'exc').rows.filter(function (r) { return r.content && !r.done; }).slice(-50).reverse().map(function (r) { return { at: r.at, content: r.content, reason: r.reason, by: r.by }; });
+function excList_(c) {
+  return JSON.parse(cached_('exc', function () {
+    var a = readTab_(c.ss(), 'exc').rows.filter(function (r) { return r.content && !r.done; });
+    return JSON.stringify({ n: a.length, list: a.slice(-50).reverse().map(function (r) { return { at: r.at, content: r.content, reason: r.reason, by: r.by }; }) });
+  }));
+}
+function impList_(c) {
+  return JSON.parse(cached_('imports', function () {
+    return JSON.stringify(readTab_(c.ss(), 'imports').rows.slice(-20).reverse().map(function (r) { return { at: r.at, file: r.file, result: r.result, added: r.added, matched: r.matched, skipped: r.skipped, failed: r.failed, reasons: r.reasons, by: r.by }; }));
+  }));
+}
+function state_(now, snapOnly) {   // snapOnly：只看副本，不用排隊等掃描
+  var c = ctx_(now, true, snapOnly); if (!c) return null;
+  var old = now - 60 * 86400000, imp = impList_(c), ex = excList_(c).list;
+  if (!c.snap) snapPut_(c);
   return { ok: true, now: now, cols: PACK, totals: totals_(c), settings: c.set, imports: imp, exceptions: ex, folder: prop_('FOLDER_URL') || '',
     cartons: c.ct.rows.filter(function (r) { return r.status !== S.MERGED && !(r.status === S.DIS && Number(r.disMs) < old); }).map(pack_),
     groups: c.gt.rows.filter(function (g) { return g.state !== S.MERGED; }).map(function (g) { var n = counts_(c, g); n.courier = g.courier; n.customer = g.customer; n.alias = g.alias; n.source = g.source; return n; }) };
@@ -632,7 +691,7 @@ function saveSettings_(p) {
     var r = t.rows.filter(function (x) { return x.name === d[0]; })[0];
     if (r) t.sh.getRange(r._r, 2).setValue(String(v)); else append_(t.sh, 'settings', [{ name: d[0], value: String(v), note: d[2] }]);
   });
-  SpreadsheetApp.flush(); CacheService.getScriptCache().remove('settings');
+  SpreadsheetApp.flush(); snapDrop_();
 }
 function locked_(fn) {
   var lock = LockService.getScriptLock();
@@ -647,7 +706,7 @@ function doPost(e) {
   if (!prop_('KEY') || b.key !== prop_('KEY')) return out_({ ok: false, error: 'key' });
   try {
     if (b.op === 'items') return out_(locked_(function () { return runItems_((b.items || []).slice(0, 50), b.sentAt, Date.now()); }));
-    if (b.op === 'state') return out_(locked_(function () { return state_(Date.now()); }));
+    if (b.op === 'state') return out_(state_(Date.now(), true) || locked_(function () { return state_(Date.now()); }));
     if (b.op === 'settings') return out_(locked_(function () { saveSettings_(b.settings || {}); return state_(Date.now()); }));
     if (b.op === 'import') { var r = importAll_(String(b.by || ''), true); return out_(locked_(function () { var s = state_(Date.now()); s.imported = r; return s; })); }
     return out_({ ok: false, error: 'op' });
@@ -867,7 +926,7 @@ function importOne_(f, upd, by) {
       rec.result = parsed.errs.length ? '完成（有失敗）' : '完成';
     }
     rec.reasons = notes.slice(0, 60).join('\n') + (notes.length > 60 ? '\n…另外 ' + (notes.length - 60) + ' 項' : '');
-    append_(t.sh, 'imports', [rec]); SpreadsheetApp.flush();
+    append_(t.sh, 'imports', [rec]); SpreadsheetApp.flush(); CacheService.getScriptCache().removeAll(['imports', 'exc']);
     return rec;
   });
   return done.ok === false ? { file: rec.file, result: '稍後重試', reasons: '系統忙碌' } : done;
@@ -883,8 +942,10 @@ function setup() {
   var ss = ss_(); ['cartons', 'log', 'exc', 'imports', 'groups', 'settings'].forEach(function (t) { tab_(ss, t); });
   var t = readTab_(ss, 'settings');
   append_(t.sh, 'settings', DEFAULTS.filter(function (d) { return !t.rows.some(function (r) { return r.name === d[0]; }); }).map(function (d) { return { name: d[0], value: d[1], note: d[2] }; }));
-  ScriptApp.getProjectTriggers().forEach(function (x) { if (x.getHandlerFunction() === 'autoImport') ScriptApp.deleteTrigger(x); });
+  ScriptApp.getProjectTriggers().forEach(function (x) { if (/^(autoImport|sheetChanged)$/.test(x.getHandlerFunction())) ScriptApp.deleteTrigger(x); });
   ScriptApp.newTrigger('autoImport').timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('sheetChanged').forSpreadsheet(ss).onChange().create();   // 有人直接改試算表時，丟掉快取
+  snapDrop_();
 }
 // ---------- 測試工具（只用於測試版） ----------
 // 把試算表副本「入貨明細」的號碼抄成一個名單檔，放入匯入資料夾。只抄號碼，不抄舊的掃描時間。
