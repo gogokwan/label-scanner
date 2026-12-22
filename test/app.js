@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v2';
+  var APP_VERSION = '測試 v3';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', state: 'wmsTest.state.v1' };
   function load(key, fallback) {
@@ -108,8 +108,13 @@
 
   // ---------- 連線設定（打開設定連結一次，之後會記住） ----------
   function readSyncLink() {
-    var m = location.hash.match(/sync=([^&]+)&key=([^&]+)/); if (!m) return;
-    settings.url = decodeURIComponent(m[1]); settings.key = decodeURIComponent(m[2]); save(K.settings, settings);
+    var h = location.hash.replace(/&amp;/gi, '&').replace(/%26/g, '&').replace(/%3D/gi, '='), url = '', key = '', m;
+    if (!/^#(s|sync)=/.test(h)) return;
+    // 新連結：#s=<部署ID>.<密碼>；舊連結：#sync=<網址>&key=<密碼>。複製時多了的符號（例如 )、*、空格）會略過
+    if ((m = h.match(/^#s=([\w-]+)\.([A-Za-z0-9]+)/))) { url = 'https://script.google.com/macros/s/' + m[1] + '/exec'; key = m[2]; }
+    else if ((m = h.match(/^#sync=([^&]+)&key=([A-Za-z0-9]+)/))) { try { url = decodeURIComponent(m[1]); } catch (e) { url = ''; } key = m[2]; }
+    if (!url || key.length !== 40) { history.replaceState(null, '', location.pathname); setTimeout(function () { beep('bad'); showResult('bad', '設定連結不完整', '', '請重新掃描 QR code，或完整複製連結再打開。'); }, 300); return; }
+    settings.url = url; settings.key = key.toLowerCase(); save(K.settings, settings);
     history.replaceState(null, '', location.pathname);
     setTimeout(function () { toast('已連接測試試算表'); refresh(); pump(); }, 300);
   }
