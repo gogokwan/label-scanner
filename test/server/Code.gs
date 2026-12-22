@@ -708,27 +708,28 @@ function write_(p, d, more) {
   for (var k in more || {}) f[k] = more[k];
   return { update: { name: root_() + '/' + p, fields: f }, updateTransforms: [{ fieldPath: 'u', setToServerValue: 'REQUEST_TIME' }] };
 }
-function get_(paths, tx, into) {
+function get_(paths, vers, into) {   // vers：記下每個文件的版本（沒有的話是空白）
   for (var i = 0; i < paths.length; i += 300) {
-    fs_('batchGet', { documents: paths.slice(i, i + 300).map(function (p) { return root_() + '/' + p; }), transaction: tx }).forEach(function (x) {
-      if (x.found) into[x.found.name.slice(root_().length + 1)] = x.found.fields.d.stringValue; else if (x.missing) into[x.missing.slice(root_().length + 1)] = '';
+    fs_('batchGet', { documents: paths.slice(i, i + 300).map(function (p) { return root_() + '/' + p; }) }).forEach(function (x) {
+      var p = (x.found ? x.found.name : x.missing || '').slice(root_().length + 1); if (!p) return;
+      into[p] = x.found ? x.found.fields.d.stringValue : ''; if (vers) vers[p] = x.found ? x.found.updateTime : '';
     });
   }
   return into;
 }
-// 在一個交易內讀取、計算、寫入；同一時間有手機掃描同一箱的話會重新計算
+// 讀取、計算、寫入；寫入時所有讀過的文件都不可以改變過，否則（例如同時有手機掃描同一箱）重新計算。
+// 真正的資料庫不准手機身份用 beginTransaction，所以和手機的元件一樣用版本檢查
 function tx_(paths, fn) {
   for (var n = 0; ; n++) {
-    var tx = fs_('beginTransaction', {}).transaction;
-    try {
-      var docs = get_(paths, tx, {}), more = {};
-      paths.forEach(function (p) { if (p[0] === 'a' && docs[p] && docs[docs[p]] === undefined) more[docs[p]] = 1; });
-      get_(Object.keys(more), tx, docs);
-      var o = fn(docs), w = Object.keys(o.writes).map(function (p) { return write_(p, o.writes[p]); });
-      fs_('commit', { writes: w, transaction: tx }); return o.result;
-    } catch (e) {
-      try { fs_('rollback', { transaction: tx }); } catch (x) { /* 已經結束 */ }
-      if (e.status !== 'ABORTED' || n >= 5) throw e;
+    var vers = {}, docs = get_(paths, vers, {}), more = {};
+    paths.forEach(function (p) { if (p[0] === 'a' && docs[p] && docs[docs[p]] === undefined) more[docs[p]] = 1; });
+    get_(Object.keys(more), vers, docs);
+    var o = fn(docs), same = function (p) { return vers[p] ? { updateTime: vers[p] } : { exists: false }; };
+    var w = Object.keys(o.writes).map(function (p) { var x = write_(p, o.writes[p]); if (vers[p] !== undefined) x.currentDocument = same(p); return x; });
+    if (!w.length) return o.result;
+    Object.keys(vers).forEach(function (p) { if (!(p in o.writes)) w.push({ verify: root_() + '/' + p, currentDocument: same(p) }); });
+    try { fs_('commit', { writes: w }); return o.result; } catch (e) {
+      if (!/^(ABORTED|FAILED_PRECONDITION|ALREADY_EXISTS|NOT_FOUND)$/.test(e.status) || n >= 5) throw e;
       Utilities.sleep(300 * (n + 1));
     }
   }
