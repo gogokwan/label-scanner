@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2937">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="WMS 測試">
+<title>WMS 掃描（測試版）</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="../icons/icon-192.png">
+<link rel="icon" href="../icons/icon-192.png">
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #ffffff; --ink: #111827; --muted: #6b7280; --line: #e5e7eb;
+    --ok: #15803d; --ok-bg: #dcfce7; --warn: #a16207; --warn-bg: #fef9c3; --bad: #b91c1c; --bad-bg: #fee2e2;
+    --primary: #1f2937; --accent: #2563eb;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Segoe UI", Roboto, sans-serif; }
+  body { padding-bottom: env(safe-area-inset-bottom); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--primary); color: #fff;
+    padding: calc(10px + env(safe-area-inset-top)) 14px 10px; display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  header .chip { background: rgba(255,255,255,.14); border: 0; color: #fff; border-radius: 999px; padding: 6px 12px; font-size: 14px; }
+  main { max-width: 640px; margin: 0 auto; padding: 12px; display: grid; gap: 12px; }
+  .card { background: var(--card); border-radius: 14px; padding: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .cam { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }
+  .cam video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .cam .idle { position: absolute; inset: 0; display: grid; place-items: center; color: #d1d5db; font-size: 15px; text-align: center; padding: 20px; }
+  .cam .guide { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: rgba(239,68,68,.8); box-shadow: 0 0 8px rgba(239,68,68,.9); display: none; }
+  .cam.on .guide { display: block; }
+  .cam .qrbox { position: absolute; left: 50%; top: 50%; width: 62%; aspect-ratio: 1; transform: translate(-50%, -50%);
+    border: 3px solid #facc15; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); display: none; }
+  .cam.on.qr .qrbox { display: block; }
+  .cam.on.qr .guide { display: none; }
+  .cam .flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .15s; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; }
+  .btn { flex: 1; min-height: 52px; border: 0; border-radius: 12px; font-size: 17px; font-weight: 600; background: var(--line); color: var(--ink); padding: 0 14px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.dark { background: var(--primary); color: #fff; }
+  .btn.danger { background: var(--bad-bg); color: var(--bad); }
+  .btn.small { min-height: 42px; font-size: 15px; flex: 0 0 auto; }
+  .btn:disabled { opacity: .45; }
+  .result { border-radius: 12px; padding: 14px; min-height: 76px; display: grid; gap: 4px; align-content: center; background: var(--line); }
+  .result .t1 { font-size: 15px; font-weight: 600; }
+  .result .t2 { font-size: 22px; font-weight: 800; word-break: break-all; font-variant-numeric: tabular-nums; }
+  .result.ok { background: var(--ok-bg); color: var(--ok); }
+  .result.warn { background: var(--warn-bg); color: var(--warn); }
+  .result.bad { background: var(--bad-bg); color: var(--bad); }
+  .result .extra { margin-top: 6px; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; text-align: center; }
+  .stats .n { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .stats .l { font-size: 13px; color: var(--muted); }
+  .stats .bad .n { color: var(--bad); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chips span { background: var(--bg); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+  .list h2 { font-size: 15px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  .list h2 small { color: var(--muted); font-weight: 400; }
+  .item { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .item .no { color: var(--muted); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+  .item .code { font-weight: 700; font-size: 15px; word-break: break-all; font-variant-numeric: tabular-nums; }
+  .item .meta { font-size: 12px; color: var(--muted); }
+  .item.abn .code { color: var(--bad); }
+  .item .del { border: 0; background: none; color: var(--muted); font-size: 22px; width: 40px; height: 40px; }
+  .empty { color: var(--muted); text-align: center; padding: 18px 0; font-size: 14px; }
+  dialog { border: 0; border-radius: 16px; padding: 18px; width: min(92vw, 420px); }
+  dialog::backdrop { background: rgba(0,0,0,.45); }
+  dialog h3 { margin: 0 0 12px; font-size: 18px; }
+  dialog label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 4px; }
+  dialog input, dialog select { width: 100%; font-size: 18px; padding: 12px; border: 1px solid #d1d5db; border-radius: 10px; }
+  dialog .row { margin-top: 16px; }
+  dialog p { margin: 6px 0; line-height: 1.5; }
+  .hint { font-size: 13px; color: var(--muted); }
+  .sync { margin-top: 10px; padding: 8px 12px; border-radius: 10px; font-size: 15px; font-weight: 600; }
+  .sync.ok { background: #ecfdf5; color: #047857; }
+  .sync.wait { background: #eff6ff; color: #1d4ed8; }
+  .sync.err { background: #fef3c7; color: #92400e; }
+  .wedgebar { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: #ecfdf5; border: 2px solid #10b981; font-size: 16px; position: relative; }
+  .wedgebar.off { background: #fef3c7; border-color: #f59e0b; }
+  #wedgeInput { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
+  #wedgeBtn.on { background: #10b981; color: #fff; }
+  .detect { margin-top: 8px; font-size: 14px; font-weight: 600; }
+  .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: #111827; color: #fff;
+    padding: 10px 16px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 90vw; }
+  .toast.show { opacity: .95; }
+  .testbar { background: #7c3aed; color: #fff; text-align: center; font-size: 13px; font-weight: 700; padding: 4px; }
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); background: #fff; border-bottom: 1px solid var(--line); }
+  nav button { border: 0; background: none; padding: 13px 2px; font-size: 16px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; }
+  nav button.on { color: var(--accent); border-color: var(--accent); }
+  nav .dot { background: #ea580c; color: #fff; border-radius: 999px; padding: 1px 7px; font-size: 12px; margin-left: 3px; }
+  .view[hidden] { display: none; }
+  .view { display: grid; gap: 12px; }
+  .result { min-height: 120px; color: #111827; }
+  .result .t1 { font-size: 27px; font-weight: 800; }
+  .result .t2 { font-size: 20px; }
+  .result .extra { font-size: 16px; font-weight: 600; }
+  .result.ok { background: #15803d; color: #fff; }
+  .result.out { background: #1d4ed8; color: #fff; }
+  .result.nolist { background: #c2410c; color: #fff; }
+  .result.warn { background: #fde047; color: #422006; }
+  .result.bad { background: #b91c1c; color: #fff; }
+  .result.busy { background: #e0e7ff; color: #312e81; }
+  .stats { grid-template-columns: repeat(4, 1fr); }
+  .stats > div { border-radius: 10px; padding: 6px 2px; background: var(--bg); }
+  .stats .n { font-size: 25px; } .stats .arr .n { color: #15803d; } .stats .dis .n { color: #1d4ed8; }
+  .tag { display: inline-block; border-radius: 6px; padding: 2px 8px; font-size: 13px; font-weight: 700; background: var(--line); color: #374151; }
+  .tag.ok { background: #dcfce7; color: #166534; } .tag.out { background: #dbeafe; color: #1e40af; }
+  .tag.nolist { background: #ffedd5; color: #9a3412; } .tag.warn { background: #fef9c3; color: #854d0e; } .tag.bad { background: #fee2e2; color: #991b1b; }
+  .tag.busy { background: #e0e7ff; color: #3730a3; }
+  .item { grid-template-columns: 1fr auto; }
+  .item .meta { font-size: 13px; line-height: 1.55; }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .filters input, .filters select, .qtyIn { width: 100%; min-width: 0; font-size: 16px; padding: 10px; border: 1px solid #d1d5db; border-radius: 10px; background: #fff; color: var(--ink); }
+  .filters .wide { grid-column: 1 / -1; }
+  .quick { display: flex; gap: 8px; flex-wrap: wrap; }
+  .quick button { border: 1px solid #d1d5db; background: #fff; color: var(--ink); border-radius: 999px; padding: 9px 13px; font-size: 14px; font-weight: 600; }
+  .quick button.on { background: var(--primary); color: #fff; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .pair > div { min-width: 0; }
+  .pair h3 { font-size: 14px; margin: 0 0 6px; }
+  .pick { display: block; width: 100%; text-align: left; border: 2px solid var(--line); background: #fff; color: var(--ink); border-radius: 10px; padding: 8px; margin-bottom: 6px; font-size: 13px; word-break: break-all; }
+  .pick.on { border-color: var(--accent); background: #eff6ff; } .pick b { display: block; font-size: 14px; }
+  .scrolls { max-height: 340px; overflow: auto; }
+  .reasons { white-space: pre-wrap; font-size: 13px; color: var(--muted); max-height: 160px; overflow: auto; }
+</style>
+</head>
+<body>
+<div class="testbar">測試版：不會影響正式 App 和正式試算表</div>
+<header>
+  <h1>WMS 掃描 <small id="verTag" style="font-size:11px;opacity:.6;font-weight:400"></small></h1>
+  <button class="chip" id="batchChip" aria-label="人員和批次"></button>
+  <button class="chip" id="settingsBtn" aria-label="設定">⚙︎</button>
+</header>
+<nav id="nav">
+  <button data-v="scan" class="on">掃描</button><button data-v="stock">庫存</button><button data-v="follow">待跟進<span class="dot" id="followDot" hidden></span></button><button data-v="import">匯入</button>
+</nav>
+<main>
+<div class="view" id="v-scan">
+  <section class="card">
+    <div class="cam" id="cam">
+      <video id="video" playsinline muted></video>
+      <div class="guide"></div><div class="qrbox"></div>
+      <div class="idle" id="camIdle">按「開始掃描」開啟相機<br>把標籤條碼放在畫面中間</div>
+      <div class="flash" id="flash"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn primary" id="scanBtn">開始掃描</button>
+      <button class="btn small" id="zoomBtn" hidden>🔍 1x</button>
+      <button class="btn small" id="torchBtn" hidden>🔦 電筒</button>
+      <button class="btn small" id="wedgeBtn">🔫 掃描槍</button>
+    </div>
+    <div class="wedgebar" id="wedgeBar" hidden>
+      <b>🔫 掃描槍模式</b>：按手機側邊的掃描掣掃描條碼<br>
+      <span id="wedgeState" class="hint">等待掃描…</span>
+      <input id="wedgeInput" inputmode="none" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="掃描槍輸入">
+    </div>
+  </section>
+  <section class="result" id="result" aria-live="polite"><div class="t1">準備就緒</div><div class="t2">—</div></section>
+  <section class="card">
+    <div class="stats">
+      <div><div class="n" id="tExp">–</div><div class="l">待到倉</div></div>
+      <div class="arr"><div class="n" id="tArr">–</div><div class="l">已到倉</div></div>
+      <div class="dis"><div class="n" id="tDis">–</div><div class="l">已出倉</div></div>
+      <div class="bad"><div class="n" id="tBad">–</div><div class="l">異常</div></div>
+    </div>
+    <div class="hint" id="tNo" style="margin-top:8px"></div>
+    <div class="sync" id="syncState"></div>
+  </section>
+  <button class="btn" id="manualBtn">⌨︎ 手動輸入</button>
+  <section class="card list"><h2>這部手機的掃描 <small>× = 撤銷這次掃描</small></h2><div id="list"></div></section>
+</div>
+<div class="view" id="v-stock" hidden>
+  <section class="card">
+    <div class="quick" id="quick"><button data-q="">全部</button><button data-q="exp">未到倉</button><button data-q="in">仍在倉</button><button data-q="nolist">未有名單</button><button data-q="out">已出倉</button></div>
+    <div class="filters" style="margin-top:10px">
+      <input class="wide" id="fText" placeholder="搜尋單號" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <select id="fCust" aria-label="客戶"></select>
+      <input id="fDate" type="date" aria-label="到倉或出倉日期">
+    </div>
+    <div class="row" style="margin-top:10px"><button class="btn small" id="refreshBtn">↻ 更新</button><button class="btn small dark" id="exportBtn">⇪ 匯出 Excel</button></div>
+  </section>
+  <section class="card list" id="groupCard" hidden><h2>同條碼的單</h2><div id="groupList"></div></section>
+  <section class="card list"><h2>箱 <small id="stockInfo"></small></h2><div id="stockList"></div></section>
+</div>
+<div class="view" id="v-follow" hidden>
+  <section class="card list" id="qtyCard" hidden><h2>確認箱數</h2><div id="qtyList"></div></section>
+  <section class="card list"><h2 id="lateTitle">未有名單</h2><div id="lateList"></div></section>
+  <section class="card"><h2 style="font-size:16px;margin:0 0 4px">人手配對</h2>
+    <p class="hint" style="margin:0 0 10px">名單號碼寫錯時用：左邊揀已到的貨，右邊揀名單上的箱，再按「配對」。相似的號碼會排在最前。</p>
+    <div class="pair"><div><h3>已到貨，未有名單</h3><div class="scrolls" id="pairL"></div></div><div><h3>名單上，未到倉</h3><input class="qtyIn" id="pairQ" placeholder="搜尋" style="margin-bottom:6px"><div class="scrolls" id="pairR"></div></div></div>
+    <button class="btn primary" id="pairBtn" style="width:100%;margin-top:10px" disabled>配對</button></section>
+  <section class="card list"><h2>異常</h2><div id="excList"></div></section>
+</div>
+<div class="view" id="v-import" hidden>
+  <section class="card"><p style="margin-top:0">把 Excel、CSV 或 Google 試算表放入 Google Drive 資料夾「WMS Import (TEST)」。系統每 5 分鐘檢查一次。</p>
+    <div class="row"><button class="btn primary" id="importBtn">立即匯入</button><button class="btn" id="folderBtn">打開資料夾</button></div><p class="hint" id="importMsg"></p></section>
+  <section class="card list"><h2>匯入記錄</h2><div id="importList"></div></section>
+  <button class="btn" id="clearBtn">更新 App（重新下載）</button>
+</div>
+</main>
+
+<dialog id="settingsDlg"><form method="dialog"><h3>設定</h3>
+  <label for="opInput">掃描人員（必填）</label><input id="opInput" autocomplete="name" placeholder="例如：陳大文">
+  <label for="batchInput">批次名稱</label><input id="batchInput" placeholder="例如：第1批、第2車">
+  <label for="minInput">到倉後幾分鐘內再掃要先確認（0 = 不詢問，測試用）</label><input id="minInput" inputmode="numeric">
+  <label for="hourInput">未有名單超過幾小時列入「待跟進」</label><input id="hourInput" inputmode="numeric">
+  <p class="hint">上面兩個時間是所有手機共用的設定，要有網絡才可更改。</p>
+  <button class="btn small" id="testSoundBtn" type="button" style="width:100%;margin-top:10px">🔊 測試聲音（到倉 → 出倉 → 未有名單 → 警告 → 錯誤）</button>
+  <div class="row"><button class="btn" value="cancel">取消</button><button class="btn primary" value="save">儲存</button></div></form></dialog>
+<dialog id="manualDlg"><form method="dialog"><h3>手動輸入</h3>
+  <label for="manualInput">單號</label><input id="manualInput" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="例如：MP0091421648">
+  <div class="detect" id="manualDetect"></div>
+  <div class="row"><button class="btn" value="cancel">取消</button><button class="btn primary" value="save">送出</button></div></form></dialog>
+<dialog id="singleDlg"><form method="dialog"><h3 id="singleTitle">這張單只有 1 箱？</h3>
+  <p>你掃的是<b>主單標籤</b>：<br><b id="singleCode" style="font-size:20px"></b></p>
+  <p>如果有多箱，請按「否」，然後掃每一箱的件數條碼（<span id="singleExample"></span>）。</p>
+  <div class="row"><button class="btn" value="no">否，有多箱</button><button class="btn primary" value="yes">是，只有 1 箱</button></div></form></dialog>
+<dialog id="outDlg"><form method="dialog"><h3 id="outTitle">確定出倉？</h3>
+  <p><b id="outCode" style="font-size:21px;word-break:break-all"></b></p><p id="outWhy"></p>
+  <div class="row"><button class="btn" value="no" autofocus>不出倉</button><button class="btn primary" value="yes">確定出倉</button></div></form></dialog>
+
+<!-- 匯出方式（有些手機不支援分享 / 下載，提供幾種方法） -->
+<dialog id="saveDlg">
+  <h3>Excel 已準備好</h3>
+  <p><b id="saveName" style="word-break:break-all"></b><br><span class="hint">如果其中一個方法不行，請試下一個。</span></p>
+  <div style="display:grid;gap:10px">
+    <button type="button" class="btn dark" id="saveShare">📤 分享（WhatsApp / 微信 / 電郵…）</button>
+    <button type="button" class="btn" id="saveDl">⬇️ 下載到手機</button>
+    <button type="button" class="btn" id="saveDl2">⬇️ 下載（方法二，舊手機 / 國產手機）</button>
+    <button type="button" class="btn" id="saveCopy">📋 複製為文字（可貼到微信 / 電郵 / Excel）</button>
+    <button type="button" class="btn" id="saveClose">關閉</button>
+  </div>
+  <p class="hint" id="saveMsg" style="margin-top:10px"></p>
+</dialog>
+
+<!-- 確認 -->
+<dialog id="confirmDlg">
+  <form method="dialog">
+    <h3 id="confirmTitle">確認</h3>
+    <p id="confirmText"></p>
+    <div class="row">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn danger" value="ok" id="confirmOk">確定</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script src="rules.js"></script>
+<script src="c128fix.js"></script>
+<script src="../vendor/zxing-reader.js"></script>
+<script src="../vendor/exceljs.min.js" defer></script>
+<script src="app.js"></script>
+</body>
+</html>
