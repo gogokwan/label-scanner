@@ -273,6 +273,8 @@ var DEFAULTS = [
 ];
 
 // ---------- 基本工具 ----------
+var MARKS_ = [], T0_ = 0;   // 量度每一步的時間
+function mark_(n) { var t = Date.now(); if (T0_) MARKS_.push(n + ' ' + (t - T0_)); T0_ = t; }
 var PROPS_ = null;   // 一次讀完所有指令碼屬性
 function prop_(k) { if (!PROPS_ || !PROPS_[k]) PROPS_ = PropertiesService.getScriptProperties().getProperties(); return PROPS_[k] || null; }
 function ss_() { return SpreadsheetApp.openById(prop_('SHEET_ID')); }
@@ -306,10 +308,11 @@ function readTab_(ss, t) {
   return { sh: sh, t: t, rows: rows };
 }
 function toRow_(t, o) { return TABS[t].cols.map(function (c) { return o[c[0]] == null ? '' : String(o[c[0]]); }); }
-function append_(sh, t, list) {
+function pos_(sh) { return { row: sh.getLastRow() + 1, max: sh.getMaxRows() }; }
+function append_(sh, t, list, at) {
   if (!list.length) return;
-  var start = sh.getLastRow() + 1, n = TABS[t].cols.length, need = start + list.length - 1 - sh.getMaxRows();
-  if (need > 0) { var m = sh.getMaxRows(); sh.insertRowsAfter(m, need + 200); sh.getRange(m + 1, 1, need + 200, n).setNumberFormat('@'); }
+  at = at || pos_(sh); var start = at.row, m = at.max, n = TABS[t].cols.length, need = start + list.length - 1 - m;
+  if (need > 0) { sh.insertRowsAfter(m, need + 200); sh.getRange(m + 1, 1, need + 200, n).setNumberFormat('@'); }
   sh.getRange(start, 1, list.length, n).setValues(list.map(function (o) { return toRow_(t, o); }));
   list.forEach(function (o, i) { o._r = start + i; });
 }
@@ -318,24 +321,28 @@ function append_(sh, t, list) {
 // 速度：讀整張試算表很慢，所以把庫存和同條碼單的副本放在快取。試算表仍然是準的：
 // 寫入之前會先看試算表那一行是否和副本一樣，不一樣（有人直接改過）就丟掉副本，重新讀試算表再計算。
 var SNAP = { ttl: 21600, size: 90000 }, STALE = 'STALE';
+var MEMO_ = null;   // 一次過拿所有快取
+function memo_(k) { if (!MEMO_) MEMO_ = CacheService.getScriptCache().getAll(['snap', 'settings', 'exc', 'imports']); return MEMO_[k] || null; }
+function unzip_(z) { return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip')).getDataAsString('UTF-8')); }
 function snapGet_() {
   try {
-    var ca = CacheService.getScriptCache(), m = ca.get('snap'); if (!m) return null;
-    m = JSON.parse(m); var ks = []; for (var i = 0; i < m.n; i++) ks.push('snap:' + m.v + ':' + i);
+    var ca = CacheService.getScriptCache(), m = memo_('snap'); if (!m) return null;
+    m = JSON.parse(m); if (m.z) return unzip_(m.z); var ks = []; for (var i = 0; i < m.n; i++) ks.push('snap:' + m.v + ':' + i);
     var got = ca.getAll(ks), z = ks.map(function (k) { return got[k] || ''; }).join(''); if (z.length !== m.len) return null;
-    return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(z), 'application/x-gzip')).getDataAsString('UTF-8'));
+    return unzip_(z);
   } catch (e) { return null; }
 }
 function snapPut_(c) {
   try {
     var ca = CacheService.getScriptCache(), v = Utilities.getUuid().slice(0, 8), o = {};
     var z = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify({ c: c.ct.rows.map(function (r) { return toRow_('cartons', r); }), g: c.gt.rows.map(function (r) { return toRow_('groups', r); }) }), 'text/plain')).getBytes());
+    if (z.length <= SNAP.size) { ca.put('snap', JSON.stringify({ z: z }), SNAP.ttl); return; }
     var n = Math.ceil(z.length / SNAP.size); if (n > 40) return;
     for (var i = 0; i < n; i++) o['snap:' + v + ':' + i] = z.slice(i * SNAP.size, (i + 1) * SNAP.size);
     ca.putAll(o, SNAP.ttl); ca.put('snap', JSON.stringify({ v: v, n: n, len: z.length }), SNAP.ttl);
   } catch (e) { snapDrop_(); }
 }
-function snapDrop_() { CacheService.getScriptCache().removeAll(['snap', 'imports', 'exc', 'settings']); }
+function snapDrop_() { MEMO_ = null; CacheService.getScriptCache().removeAll(['snap', 'imports', 'exc', 'settings']); }
 // 有人直接改試算表時由 Google 觸發
 function sheetChanged() { locked_(snapDrop_); }
 
@@ -346,6 +353,7 @@ function ctx_(now, useSnap, snapOnly) {
   c.snap = !!sn;
   if (sn) { c.ct = { rows: sn.c.map(obj('cartons')) }; c.gt = { rows: sn.g.map(obj('groups')) }; }
   else { c.ct = readTab_(c.ss(), 'cartons'); c.gt = readTab_(c.ss(), 'groups'); }
+  mark_('load');
   c.nCt = c.ct.rows.length; c.nGt = c.gt.rows.length;
   c.byKey = {}; c.bySscc = {}; c.byGroup = {}; c.byScan = {}; c.groups = {};
   c.ct.rows.forEach(function (r) { index_(c, r); });
@@ -359,8 +367,8 @@ function ctx_(now, useSnap, snapOnly) {
 }
 // 設定、異常和匯入記錄不用每次都讀，最多記住 60 秒（直接改試算表的話，最遲 60 秒後生效）
 function cached_(k, make) {
-  var ca = CacheService.getScriptCache(), v = ca.get(k);
-  if (v == null) { v = make(); try { ca.put(k, v, 60); } catch (e) { /* 太大就不記住 */ } }
+  var ca = CacheService.getScriptCache(), v = memo_(k);
+  if (v == null) { v = MEMO_[k] = make(); try { ca.put(k, v, 60); } catch (e) { /* 太大就不記住 */ } }
   return v;
 }
 function index_(c, r) {
@@ -395,15 +403,23 @@ function commit_(c) {
   var hasC = c.dirty.length || c.fresh.length, hasG = c.gDirty.length || c.gFresh.length, get = function (t) { return c.snap ? c.ss().getSheetByName(TABS[t].name) : tab_(c.ss(), t); };
   var cs = hasC && get('cartons'), gs = hasG && get('groups');
   if (c.snap && ((hasC && (!cs || !same_(cs, 'cartons', c.dirty, c.fresh.length, c.nCt))) || (hasG && (!gs || !same_(gs, 'groups', c.gDirty, c.gFresh.length, c.nGt))))) { snapDrop_(); throw new Error(STALE); }
+  mark_('check');
+  // 先問清楚所有位置，之後才一次過寫入（寫了再問，Google 會多寫一次）
+  var es = c.exc.length && tab_(c.ss(), 'exc'), ls = c.log.length && (get('log') || tab_(c.ss(), 'log'));
+  var at = { c: c.fresh.length && pos_(cs), g: c.gFresh.length && pos_(gs), e: es && pos_(es), l: ls && pos_(ls) };
   if (hasC || hasG) ca.remove('snap');   // 寫到一半出錯時，下次一定重新讀試算表
+  mark_('where');
   c.dirty.forEach(function (r) { cs.getRange(r._r, 1, 1, n).setValues([toRow_('cartons', r)]); });
-  if (c.fresh.length) append_(cs, 'cartons', c.fresh);
+  if (c.fresh.length) append_(cs, 'cartons', c.fresh, at.c);
   c.gDirty.forEach(function (g) { gs.getRange(g._r, 1, 1, gn).setValues([toRow_('groups', g)]); });
-  if (c.gFresh.length) append_(gs, 'groups', c.gFresh);
-  if (c.exc.length) { append_(tab_(c.ss(), 'exc'), 'exc', c.exc); ca.remove('exc'); }
-  if (c.log.length) append_(get('log') || tab_(c.ss(), 'log'), 'log', c.log);
-  if (hasC || hasG || c.exc.length || c.log.length) SpreadsheetApp.flush();
+  if (c.gFresh.length) append_(gs, 'groups', c.gFresh, at.g);
+  if (es) { append_(es, 'exc', c.exc, at.e); ca.remove('exc'); if (MEMO_) delete MEMO_.exc; }
+  if (ls) append_(ls, 'log', c.log, at.l);
+  mark_('set');
+  if (hasC || hasG || es || ls) SpreadsheetApp.flush();
+  mark_('flush');
   if (hasC || hasG || !c.snap) snapPut_(c);
+  mark_('put');
 }
 
 // ---------- 掃描規則 ----------
@@ -640,6 +656,7 @@ function runItems1_(items, sentAt, now, useSnap) {
     if (o.changed) slim.changed = o.changed;
     return (done[it.id] = slim);
   });
+  mark_('rules');
   commit_(c);
   var ids = {}; Object.keys(done).forEach(function (k) { ids['id:' + k] = '1'; });
   cache.putAll(ids, 3600);
@@ -650,7 +667,8 @@ function runItems1_(items, sentAt, now, useSnap) {
     if (o.changed) q.changed = o.changed.map(pack_);
     return q;
   });
-  return { ok: true, results: results, totals: totals_(c), settings: c.set };
+  mark_('end');
+  return { ok: true, results: results, totals: totals_(c), settings: c.set, marks: MARKS_ };
 }
 var PACK = ['key', 'tracking', 'piece', 'courier', 'customer', 'remark', 'status', 'arrAt', 'arrBy', 'disAt', 'disBy', 'source', 'listed', 'group', 'sscc', 'alias', 'arrMs'];
 function pack_(r) { return PACK.map(function (k) { return r[k] || ''; }); }
@@ -696,12 +714,13 @@ function saveSettings_(p) {
 function locked_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) return { ok: false, error: 'busy' };
+  MEMO_ = null; mark_('lock');
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
 function doGet() { return out_({ ok: true, msg: 'WMS 測試版運作正常' }); }
 function doPost(e) {
-  var b;
+  var b; mark_('start'); MEMO_ = null;
   try { b = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, error: 'bad json' }); }
   if (!prop_('KEY') || b.key !== prop_('KEY')) return out_({ ok: false, error: 'key' });
   try {
