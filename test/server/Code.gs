@@ -294,8 +294,10 @@ function tab_(ss, t) {
   return sh;
 }
 function readTab_(ss, t) {
-  var sh = tab_(ss, t), last = sh.getLastRow(), cols = TABS[t].cols;
-  var rows = last < 2 ? [] : sh.getRange(2, 1, last - 1, cols.length).getValues().map(function (v, i) {
+  // 一次讀完整頁（每多問 Google 一次就慢約 0.1 秒）
+  var sh = ss.getSheetByName(TABS[t].name), cols = TABS[t].cols, v0 = sh ? sh.getDataRange().getValues() : [];
+  if (!v0.length || v0[0].join('') === '') { sh = tab_(ss, t); v0 = [[]]; }
+  var rows = v0.slice(1).map(function (v, i) {
     var o = { _r: i + 2 };
     cols.forEach(function (c, j) { o[c[0]] = v[j] == null ? '' : String(v[j]); });
     return o;
@@ -306,8 +308,8 @@ function toRow_(t, o) { return TABS[t].cols.map(function (c) { return o[c[0]] ==
 function append_(sh, t, list) {
   if (!list.length) return;
   var start = sh.getLastRow() + 1, n = TABS[t].cols.length, need = start + list.length - 1 - sh.getMaxRows();
-  if (need > 0) sh.insertRowsAfter(sh.getMaxRows(), need + 200);
-  sh.getRange(start, 1, list.length, n).setNumberFormat('@').setValues(list.map(function (o) { return toRow_(t, o); }));
+  if (need > 0) { var m = sh.getMaxRows(); sh.insertRowsAfter(m, need + 200); sh.getRange(m + 1, 1, need + 200, n).setNumberFormat('@'); }
+  sh.getRange(start, 1, list.length, n).setValues(list.map(function (o) { return toRow_(t, o); }));
   list.forEach(function (o, i) { o._r = start + i; });
 }
 
@@ -318,10 +320,20 @@ function ctx_(now) {
   c.byKey = {}; c.bySscc = {}; c.byGroup = {}; c.byScan = {}; c.groups = {};
   c.ct.rows.forEach(function (r) { index_(c, r); });
   c.gt.rows.forEach(function (g) { indexG_(c, g); });
-  c.set = {}; DEFAULTS.forEach(function (d) { c.set[d[0]] = d[1]; });
-  readTab_(ss, 'settings').rows.forEach(function (r) { if (r.name && r.value !== '') c.set[r.name] = r.value; });
+  c.set = JSON.parse(cached_('settings', function () {
+    var o = {}; DEFAULTS.forEach(function (d) { o[d[0]] = d[1]; });
+    readTab_(ss, 'settings').rows.forEach(function (r) { if (r.name && r.value !== '') o[r.name] = r.value; });
+    return JSON.stringify(o);
+  }));
   return c;
 }
+// 設定和異常數量不用每次掃描都讀，最多記住 60 秒（直接改試算表的話，最遲 60 秒後生效）
+function cached_(k, make) {
+  var ca = CacheService.getScriptCache(), v = ca.get(k);
+  if (v == null) { v = make(); ca.put(k, v, 60); }
+  return v;
+}
+function excCount_(ss) { return String(readTab_(ss, 'exc').rows.filter(function (r) { return r.content && !r.done; }).length); }
 function index_(c, r) {
   if (r.status === S.MERGED) return;
   c.byKey[canon_(r.key)] = r;
@@ -349,8 +361,8 @@ function commit_(c) {
   append_(c.ct.sh, 'cartons', c.fresh);
   c.gDirty.forEach(function (g) { c.gt.sh.getRange(g._r, 1, 1, gn).setValues([toRow_('groups', g)]); });
   append_(c.gt.sh, 'groups', c.gFresh);
-  append_(tab_(c.ss, 'exc'), 'exc', c.exc);
-  append_(tab_(c.ss, 'log'), 'log', c.log);
+  if (c.exc.length) { append_(tab_(c.ss, 'exc'), 'exc', c.exc); CacheService.getScriptCache().remove('exc'); }
+  if (c.log.length) append_(tab_(c.ss, 'log'), 'log', c.log);
   SpreadsheetApp.flush();
 }
 
@@ -551,14 +563,16 @@ function logRow_(c, it, action, r, before, after, msg, json, id) {
     by: it.by, batch: it.batch, source: it.source, offline: it.offline ? '是' : '', note: it.note || '', id: id || it.id, json: json };
 }
 function runItems_(items, sentAt, now) {
-  var c = ctx_(now), logSh = tab_(c.ss, 'log'), idCol = TABS.log.cols.map(function (x) { return x[0]; }).indexOf('id') + 1, done = {};
+  var c = ctx_(now), logSh = tab_(c.ss, 'log'), idCol = TABS.log.cols.map(function (x) { return x[0]; }).indexOf('id') + 1, done = {}, cache = CacheService.getScriptCache(), recentIds = cache.getAll(items.map(function (x) { return 'id:' + x.id; }));
+  for (var ck in recentIds) recentIds[ck.slice(3)] = 1;
   var results = items.map(function (raw) {
     var it = {}; for (var k in raw) it[k] = raw[k];
     it.id = String(it.id || ''); it.by = String(it.by || ''); it.sscc = sscc_(it.sscc || '');
     if (!/^[\w-]{8,60}$/.test(it.id)) return { id: it.id, kind: 'bad', msg: '缺少掃描ID' };
     // 重送的掃描：回覆上次的結果，不會再計一次
     if (done[it.id]) return done[it.id];
-    var hit = logSh.getLastRow() > 1 && logSh.getRange(2, idCol, logSh.getLastRow() - 1, 1).createTextFinder(it.id).matchEntireCell(true).findNext();
+    // 手機說是第一次送出，而且最近也沒有處理過，就不用查記錄（瀏覽器自己也可能重送，所以兩樣都要看）
+    var hit = (it.retry !== false || recentIds[it.id]) && logSh.getLastRow() > 1 && logSh.getRange(2, idCol, logSh.getLastRow() - 1, 1).createTextFinder(it.id).matchEntireCell(true).findNext();
     if (hit) { var old = JSON.parse(logSh.getRange(hit.getRow(), idCol + 1).getValue() || '{}'); old.id = it.id; old.replay = true; return (done[it.id] = old); }
     // 用手機「掃描到送出」相隔的時間計算，手機時鐘或時區不準也不影響
     var age = Math.max(0, Number(sentAt) - Number(it.ts)) || 0; it.t = now - age;
@@ -579,6 +593,8 @@ function runItems_(items, sentAt, now) {
     return (done[it.id] = slim);
   });
   commit_(c);
+  var ids = {}; Object.keys(done).forEach(function (k) { ids['id:' + k] = '1'; });
+  cache.putAll(ids, 3600);
   // 卡片資料在最後才轉換，確保是最新狀態
   results = results.map(function (o) {
     var q = {}; for (var k in o) q[k] = o[k];
@@ -597,7 +613,7 @@ function totals_(c) {
     else if (inStock_(r)) { t.arrived++; if (r.status === S.ARRN) t.nolist++; }
     else if (r.status === S.DIS) t.dispatched++;
   });
-  t.exceptions = readTab_(c.ss, 'exc').rows.filter(function (r) { return r.content && !r.done; }).length;
+  t.exceptions = Number(cached_('exc', function () { return excCount_(c.ss); }));
   return t;
 }
 function state_(now) {
@@ -616,7 +632,7 @@ function saveSettings_(p) {
     var r = t.rows.filter(function (x) { return x.name === d[0]; })[0];
     if (r) t.sh.getRange(r._r, 2).setValue(String(v)); else append_(t.sh, 'settings', [{ name: d[0], value: String(v), note: d[2] }]);
   });
-  SpreadsheetApp.flush();
+  SpreadsheetApp.flush(); CacheService.getScriptCache().remove('settings');
 }
 function locked_(fn) {
   var lock = LockService.getScriptLock();

@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v1';
+  var APP_VERSION = '測試 v2';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', state: 'wmsTest.state.v1' };
   function load(key, fallback) {
@@ -143,8 +143,9 @@
     if (!settings.url) { sendErr = '未連接試算表'; syncUi(); return; }
     if (navigator.onLine === false) { goOffline('沒有網絡'); return; }
     sending = true; syncUi();
-    var batch = queue.slice(0, 10);
-    post({ op: 'items', sentAt: Date.now(), items: batch }).then(function (r) {
+    var batch = queue.slice(0, 10), out = batch.map(function (q) { var o = {}; for (var k in q) o[k] = q[k]; o.retry = !!q.tried; return o; });
+    batch.forEach(function (q) { q.tried = true; }); save(K.queue, queue);   // 先記下「送過」，中途斷線再送時試算表會先查記錄
+    post({ op: 'items', sentAt: Date.now(), items: out }).then(function (r) {
       if (!Array.isArray(r.results)) throw new Error('連結不是測試版試算表');
       sendErr = '';
       var ids = {}; r.results.forEach(function (x) { ids[x.id] = x; });
@@ -585,7 +586,8 @@
   };
   // 掃描頭把號碼「打字」到輸入框，最後加 Enter
   $('wedgeInput').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Tab') { e.preventDefault(); wedgeSubmit($('wedgeInput').value); }
+    if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'Tab') { e.preventDefault(); wedgeSubmit($('wedgeInput').value || wedgeBuf); return; }
+    if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { wedgeBuf += e.key; clearTimeout(wedgeTimer); wedgeTimer = setTimeout(function () { var t = $('wedgeInput').value || wedgeBuf; if (t) wedgeSubmit(t); }, 300); }
   });
   // 沒有 Enter 結尾的掃描頭：停止輸入 300ms 後自動處理
   $('wedgeInput').addEventListener('input', function () {
@@ -616,7 +618,7 @@
     }
   });
   // 對話框關閉後回到掃描槍輸入
-  document.addEventListener('close', function () { setTimeout(wedgeFocus, 100); }, true);
+  document.addEventListener('close', function () { setTimeout(function () { if (document.activeElement === $('wedgeInput')) $('wedgeInput').blur(); wedgeFocus(); }, 100); }, true);
   setTimeout(wedgeSetUi, 0);
   var canvas = document.createElement('canvas');
   var ctx = canvas.getContext('2d', { willReadFrequently: true });
