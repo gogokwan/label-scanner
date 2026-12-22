@@ -791,6 +791,7 @@ function sync_() {
 
 // ---------- 連接資料庫（只執行一次；先在指令碼屬性填入 FIREBASE_PROJECT） ----------
 function connectDb() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);   // 未授權時會彈出 Google 的授權畫面
   var id = prop_('FIREBASE_PROJECT'), api = function (p) {
     var r = UrlFetchApp.fetch('https://firebase.googleapis.com/v1beta1/projects/' + id + '/webApps' + p, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-User-Project': id } });
     var j = JSON.parse(r.getContentText()); if (j.error) throw new Error('Firebase ' + j.error.code + ' ' + j.error.message); return j;
