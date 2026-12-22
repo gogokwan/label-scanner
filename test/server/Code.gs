@@ -789,16 +789,12 @@ function sync_() {
   return { ok: true, changed: n };
 }
 
-// ---------- 連接資料庫（只執行一次；先在指令碼屬性填入 FIREBASE_PROJECT） ----------
+// ---------- 連接資料庫（只執行一次；先在指令碼屬性填入 FIREBASE_PROJECT 和 FIREBASE_WEB_KEY） ----------
 function connectDb() {
-  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);   // 未授權時會彈出 Google 的授權畫面
-  var id = prop_('FIREBASE_PROJECT'), api = function (p) {
-    var r = UrlFetchApp.fetch('https://firebase.googleapis.com/v1beta1/projects/' + id + '/webApps' + p, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-User-Project': id } });
-    var j = JSON.parse(r.getContentText()); if (j.error) throw new Error('Firebase ' + j.error.code + ' ' + j.error.message); return j;
-  };
-  var c = api('/' + api('').apps[0].appId + '/config');   // 直接向 Google 取得設定，不用人手抄寫
-  PropertiesService.getScriptProperties().setProperty('FIREBASE', JSON.stringify({ apiKey: c.apiKey, projectId: c.projectId, appId: c.appId })); PROPS_ = null;
-  token_(); put_('s/imports', JSON.stringify(impList_(ss_()))); console.log('connected ' + c.projectId);
+  var m = String(prop_('FIREBASE_WEB_KEY') || '').match(/AIza[\w-]{35}/);   // 貼上整段設定也可以，只取需要的部分
+  if (!m) throw new Error('FIREBASE_WEB_KEY 未填好');
+  PropertiesService.getScriptProperties().setProperty('FIREBASE', JSON.stringify({ apiKey: m[0], projectId: prop_('FIREBASE_PROJECT') })); PROPS_ = null;
+  token_(); put_('s/imports', JSON.stringify(impList_(ss_()))); console.log('connected ' + prop_('FIREBASE_PROJECT'));
 }
 
 // ---------- 由舊的試算表搬到資料庫（只執行一次） ----------
