@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v5';
+  var APP_VERSION = '測試 v5.1';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', docs: 'wmsTest.docs.v5', shared: 'wmsTest.shared.v5' };
   function load(key, fallback) {
@@ -9,6 +9,10 @@
   function save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } }
   var settings = load(K.settings, {}); if (!settings.batch) settings.batch = '第1批';
   var queue = load(K.queue, []), hist = load(K.hist, []);
+  // 2026-12-23 清除過掃描資料：之前的手機記錄和未送出的掃描都不再使用
+  var RESET_AT = 1798000800000, isNew = function (x) { return x.ts >= RESET_AT; };
+  if (!queue.every(isNew)) { queue = queue.filter(isNew); save(K.queue, queue); }
+  if (!hist.every(isNew)) { hist = hist.filter(isNew); save(K.hist, hist); }
   var store = load(K.docs, null) || { docs: {}, last: { c: 0, g: 0 } };   // 資料庫內容的副本，只用來顯示
   var db = Object.assign({ cartons: [], groups: [], totals: null, settings: {}, imports: [], exceptions: [], folder: '' }, load(K.shared, {}));
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
