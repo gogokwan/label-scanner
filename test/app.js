@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v5.2';
+  var APP_VERSION = '測試 v5.3';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', docs: 'wmsTest.docs.v5', shared: 'wmsTest.shared.v5' };
   // 名單功能和出倉（待到倉、未有名單、配對、匯入、已出倉）。Jason 2026-12-23 要求暫時收起，只記錄掃描。改為 true 就會恢復，資料沒有刪除
@@ -116,8 +116,8 @@
   function accept(t) { return LabelRules.classify(t).ok || isListed(t); }
 
   // ---------- 連線設定（打開設定連結一次，之後會記住） ----------
-  function readSyncLink() {
-    var h = location.hash.replace(/&amp;/gi, '&').replace(/%26/g, '&').replace(/%3D/gi, '='), url = '', key = '', m;
+  function readSyncLink(scanned) {
+    var h = (typeof scanned === 'string' ? scanned : location.hash).replace(/&amp;/gi, '&').replace(/%26/g, '&').replace(/%3D/gi, '='), url = '', key = '', m;
     if (!/^#(s|sync)=/.test(h)) return;
     // 新連結：#s=<部署ID>.<密碼>；舊連結：#sync=<網址>&key=<密碼>。複製時多了的符號（例如 )、*、空格）會略過
     if ((m = h.match(/^#s=([\w-]+)\.([A-Za-z0-9]+)/))) { url = 'https://script.google.com/macros/s/' + m[1] + '/exec'; key = m[2]; }
@@ -125,9 +125,15 @@
     if (!url || key.length !== 40) { history.replaceState(null, '', location.pathname); setTimeout(function () { beep('bad'); showResult('bad', '設定連結不完整', '', '請重新掃描 QR code，或完整複製連結再打開。'); }, 300); return; }
     settings.url = url; settings.key = key.toLowerCase(); save(K.settings, settings);
     history.replaceState(null, '', location.pathname);
+    askSetup(); if (!settings.operator) setTimeout(openSettings, 400);
     settings.fb = null; if (link) { link.close(); link = null; } setTimeout(function () { refresh(); pump(); }, 300);
   }
   window.addEventListener('hashchange', readSyncLink);
+  // 未設定的手機（包括 iPhone 加到主畫面後，資料和 Safari 分開）：直接在 App 內掃設定 QR
+  function askSetup() {
+    if (settings.url) { $('camIdle').innerHTML = '按「開始掃描」開啟相機<br>把標籤條碼放在畫面中間'; showResult('', '準備就緒', '—'); return; }
+    $('camIdle').innerHTML = '按「開始掃描」<br>然後掃「設定 QR」'; showResult('bad', '這部手機未設定', '請按「開始掃描」，掃一次「設定 QR」', '設定後才可以記錄掃描');
+  }
   function post(body, ms) {
     if (!settings.url) return Promise.reject(new Error('未連接'));
     body.key = settings.key;
@@ -288,7 +294,13 @@
     if (enqueue(it, label)) { var h = histOf(it.id); if (h && h.kind === 'busy') { lastShown = it.id; showResult('busy', '處理中', label, hint(it)); beep('tick'); } else if (h && h.kind === 'wait') { showResult('warn', '待確認', label, '沒有網絡，仍未記錄到系統。連線後會自動送出。'); beep('warn'); } }
   }
   function handleScan(raw, source) {
-    var now = Date.now(), r = LabelRules.classify(raw), cam = source === 'camera';
+    var now = Date.now(), cam = source === 'camera', su = String(raw).match(/#(?:s|sync)=\S+/);
+    if (su) {
+      if (cam && now - (seen.setup || 0) < 5000) { seen.setup = now; return true; }
+      seen.setup = now; if (scanning) stopCamera(); readSyncLink(su[0]); if (settings.url) { beep('ok'); toast('設定完成'); } return true;
+    }
+    if (!settings.url) { if (!cam || now - lastMsgAt > 3000) { lastMsgAt = now; beep('bad'); askSetup(); } return false; }
+    var r = LabelRules.classify(raw);
     if (r.ok) {
       if (cam && !r.priority && now - lastPriorityAt < 5000) return true;   // 同一件貨上的其他物流標籤
       if (r.priority) lastPriorityAt = now;
@@ -518,6 +530,10 @@
   }
   $('settingsBtn').onclick = $('batchChip').onclick = openSettings;
   $('testSoundBtn').onclick = function () { (LISTS ? ['ok', 'out', 'nolist', 'warn', 'bad'] : ['ok', 'warn', 'bad']).forEach(function (k, i) { setTimeout(function () { beep(k); }, i * 1100); }); };
+  // 按鍵盤的「前往／Enter」等於按「儲存」或「送出」（瀏覽器預設會按了「取消」）
+  ['settingsDlg', 'manualDlg'].forEach(function (id) {
+    $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); e.target.blur(); $(id).querySelector('[value=save]').click(); } });
+  });
   $('manualBtn').onclick = function () { openManual(''); };
   function openManual(prefill) {
     $('manualInput').value = prefill || ''; $('manualDetect').textContent = prefill ? '請輸入標籤上 CONNOTE # 的餘下數字' : '';
@@ -628,7 +644,7 @@
     text = String(text || '').replace(/[\r\n\t]/g, '').trim();
     $('wedgeInput').value = ''; wedgeBuf = '';
     if (text.length < 4 || dialogOpen()) return;
-    $('wedgeState').textContent = '最後掃描：' + text;
+    $('wedgeState').textContent = '最後掃描：' + (/#(s|sync)=/.test(text) ? '設定 QR' : text);   // 不顯示密碼
     handleScan(text, 'scanner');
   }
   $('wedgeBtn').onclick = function () {
@@ -727,7 +743,7 @@
       scanning = true;
       $('cam').classList.add('on'); $('camIdle').style.display = 'none';
       $('scanBtn').textContent = '停止掃描'; $('scanBtn').classList.remove('primary'); $('scanBtn').classList.add('dark');
-      showResult('', '掃描中…', '對準條碼');
+      showResult('', '掃描中…', settings.url ? '對準條碼' : '對準「設定 QR」');
       loop();
     } catch (e) {
       console.error(e);
@@ -848,7 +864,7 @@
   // ---------- 啟動 ----------
   $('verTag').textContent = APP_VERSION;
   readSyncLink(); renderAll(); refresh(); pump();
-  if (!settings.operator) setTimeout(openSettings, 400);
+  if (!settings.url) askSetup(); else if (!settings.operator) setTimeout(openSettings, 400);
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });
   setTimeout(function () { prepareReader().catch(function () {}); }, 500);
 })();
