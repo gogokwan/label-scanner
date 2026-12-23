@@ -127,6 +127,9 @@
   .pick.on { border-color: var(--accent); background: #eff6ff; } .pick b { display: block; font-size: 14px; }
   .scrolls { max-height: 340px; overflow: auto; }
   .reasons { white-space: pre-wrap; font-size: 13px; color: var(--muted); max-height: 160px; overflow: auto; }
+  .nolists nav { grid-template-columns: 1fr 1fr; }
+  .nolists .lst, .nolists nav [data-v=follow], .nolists nav [data-v=import] { display: none; }
+  .nolists .stats { grid-template-columns: 1fr 1fr; }
 </style>
 </head>
 <body>
@@ -163,9 +166,9 @@
   <section class="result" id="result" aria-live="polite"><div class="t1">準備就緒</div><div class="t2">—</div></section>
   <section class="card">
     <div class="stats">
-      <div><div class="n" id="tExp">–</div><div class="l">待到倉</div></div>
+      <div class="lst"><div class="n" id="tExp">–</div><div class="l">待到倉</div></div>
       <div class="arr"><div class="n" id="tArr">–</div><div class="l">已到倉</div></div>
-      <div class="dis"><div class="n" id="tDis">–</div><div class="l">已出倉</div></div>
+      <div class="dis lst"><div class="n" id="tDis">–</div><div class="l">已出倉</div></div>
       <div class="bad"><div class="n" id="tBad">–</div><div class="l">異常</div></div>
     </div>
     <div class="hint" id="tNo" style="margin-top:8px"></div>
@@ -176,7 +179,7 @@
 </div>
 <div class="view" id="v-stock" hidden>
   <section class="card">
-    <div class="quick" id="quick"><button data-q="">全部</button><button data-q="exp">未到倉</button><button data-q="in">仍在倉</button><button data-q="nolist">未有名單</button><button data-q="out">已出倉</button></div>
+    <div class="quick lst" id="quick"><button data-q="">全部</button><button class="lst" data-q="exp">未到倉</button><button data-q="in">仍在倉</button><button class="lst" data-q="nolist">未有名單</button><button data-q="out">已出倉</button></div>
     <div class="filters" style="margin-top:10px">
       <input class="wide" id="fText" placeholder="搜尋單號" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <select id="fCust" aria-label="客戶"></select>
@@ -207,10 +210,10 @@
 <dialog id="settingsDlg"><form method="dialog"><h3>設定</h3>
   <label for="opInput">掃描人員（必填）</label><input id="opInput" autocomplete="name" placeholder="例如：陳大文">
   <label for="batchInput">批次名稱</label><input id="batchInput" placeholder="例如：第1批、第2車">
-  <label for="minInput">到倉後幾分鐘內再掃要先確認（0 = 不詢問，測試用）</label><input id="minInput" inputmode="numeric">
-  <label for="hourInput">未有名單超過幾小時列入「待跟進」</label><input id="hourInput" inputmode="numeric">
-  <p class="hint">上面兩個時間是所有手機共用的設定，要有網絡才可更改。</p>
-  <button class="btn small" id="testSoundBtn" type="button" style="width:100%;margin-top:10px">🔊 測試聲音（到倉 → 出倉 → 未有名單 → 警告 → 錯誤）</button>
+  <label class="lst" for="minInput">到倉後幾分鐘內再掃要先確認（0 = 不詢問，測試用）</label><input class="lst" id="minInput" inputmode="numeric">
+  <label class="lst" for="hourInput">未有名單超過幾小時列入「待跟進」</label><input class="lst" id="hourInput" inputmode="numeric">
+  <p class="hint lst">上面兩個時間是所有手機共用的設定，要有網絡才可更改。</p>
+  <button class="btn small" id="testSoundBtn" type="button" style="width:100%;margin-top:10px">🔊 測試聲音（正常 →<span class="lst"> 出倉 → 未有名單 →</span> 警告 → 錯誤）</button>
   <div class="row"><button class="btn" value="cancel">取消</button><button class="btn primary" value="save">儲存</button></div></form></dialog>
 <dialog id="manualDlg"><form method="dialog"><h3>手動輸入</h3>
   <label for="manualInput">單號</label><input id="manualInput" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="例如：MP0091421648">

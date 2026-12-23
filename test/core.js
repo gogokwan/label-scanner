@@ -99,10 +99,11 @@ function scanRow_(c, r, it) {
   var g = r.group ? c.groups[r.group] : null, byQty = !!g && !r.piece && canon_(r.key) !== r.sscc;
   if (it.confirm && waiting_(r)) return res_('changed', r, '狀態已改變，沒有出倉');
   if (waiting_(r)) return arrive_(c, r, it);
-  if (r.status === S.DIS) return res_('already', r, '已出倉');
+  if (r.status === S.DIS && !it.rec) return res_('already', r, '已出倉');
   if (r.flag === 'single' && !it.single) {   // 同一箱的主單條碼剛記錄過，現在掃到件數條碼
     r.flag = ''; touch_(c, r); return res_('dup', r, '這箱已到倉');
   }
+  if (it.rec) return res_('dup', r, '之前已記錄');   // 只記錄模式：同一箱再掃不會出倉
   if (g && g.state === G.ASK) return res_('needQty', r, '名單已匯入，請先確認箱數才可出倉', { group: counts_(c, g) });
   if (byQty && g.state === G.OK && g.mode === M.IN) {
     var n = counts_(c, g);
@@ -118,7 +119,8 @@ function scanRow_(c, r, it) {
 function nextKey_(c, code) { var n = 1; while (c.byKey[canon_(code + '-' + n)]) n++; return code + '-' + n; }
 function scanGroup_(c, code, it) {
   var g = c.groups[code];
-  if (!g || g.state !== G.OK) {
+  // 只記錄模式：每掃一次都多記一箱（名單上未掃的先用）
+  if (!g || g.state !== G.OK || (it.rec && !live_(c, g.code).some(function (r) { return waiting_(r) && (!it.sscc || !r.sscc); }))) {
     if (it.confirm) return res_('changed', null, '狀態已改變，沒有出倉');
     if (!g) g = addGroup_(c, { code: code, courier: it.courier, state: G.NO }, it.by);
     var v = live_(c, g.code).filter(function (r) { return r.status === S.VOID && !r.piece && (!r.sscc || !it.sscc); })[0];
@@ -130,7 +132,7 @@ function scanGroup_(c, code, it) {
   var rs = live_(c, g.code).filter(function (r) { return !it.sscc || !r.sscc; });
   var plainFirst = function (a, b) { return (a.sscc ? 1 : 0) - (b.sscc ? 1 : 0); };
   var exp = rs.filter(waiting_), arr = rs.filter(inStock_).sort(plainFirst), o;
-  if (g.mode === M.IN && exp.length) {
+  if ((g.mode === M.IN || it.rec) && exp.length) {
     if (it.confirm) return res_('changed', null, '狀態已改變，沒有出倉');
     o = arrive_(c, exp[0], it);
   } else if (arr.length) {

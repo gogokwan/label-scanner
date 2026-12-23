@@ -1,8 +1,10 @@
 (function () {
   'use strict';
-  var APP_VERSION = '測試 v5.1';
+  var APP_VERSION = '測試 v5.2';
   // 測試版用自己的儲存位置，不會讀取或改動正式 App 的舊記錄
   var K = { settings: 'wmsTest.settings.v1', queue: 'wmsTest.queue.v1', hist: 'wmsTest.history.v1', docs: 'wmsTest.docs.v5', shared: 'wmsTest.shared.v5' };
+  // 名單功能和出倉（待到倉、未有名單、配對、匯入、已出倉）。Jason 2026-12-23 要求暫時收起，只記錄掃描。改為 true 就會恢復，資料沒有刪除
+  var LISTS = false;
   function load(key, fallback) {
     try { var v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; }
   }
@@ -12,6 +14,7 @@
   // 2026-12-23 清除過掃描資料：之前的手機記錄和未送出的掃描都不再使用
   var RESET_AT = 1798000800000, isNew = function (x) { return x.ts >= RESET_AT; };
   if (!queue.every(isNew)) { queue = queue.filter(isNew); save(K.queue, queue); }
+  if (!LISTS) queue.forEach(function (q) { if (q.op === 'scan') { q.rec = true; delete q.confirm; } });
   if (!hist.every(isNew)) { hist = hist.filter(isNew); save(K.hist, hist); }
   var store = load(K.docs, null) || { docs: {}, last: { c: 0, g: 0 } };   // 資料庫內容的副本，只用來顯示
   var db = Object.assign({ cartons: [], groups: [], totals: null, settings: {}, imports: [], exceptions: [], folder: '' }, load(K.shared, {}));
@@ -169,6 +172,7 @@
     it.id = newId(); it.ts = Date.now(); return put(it, label);
   }
   function put(it, label) {
+    if (!LISTS && it.op === 'scan') it.rec = true;
     it.by = settings.operator; it.batch = settings.batch;
     if (navigator.onLine === false) it.offline = true;
     queue.push(it);
@@ -195,7 +199,7 @@
     sendErr = msg; var ch = false;
     queue.forEach(function (q) { if (!q.offline) { q.offline = true; ch = true; } var h = histOf(q.id); if (h && h.kind !== 'wait') { h.kind = 'wait'; ch = true; } });
     if (ch) { save(K.queue, queue); save(K.hist, hist); }
-    if (lastShown && queue.some(function (q) { return q.id === lastShown; })) { var q = histOf(lastShown); showResult('warn', '待確認', q ? q.code : '', '未送到資料庫（' + esc(msg) + '），未算到倉或出倉。連線後會自動送出。'); lastShown = ''; beep('warn'); }
+    if (lastShown && queue.some(function (q) { return q.id === lastShown; })) { var q = histOf(lastShown); showResult('warn', '待確認', q ? q.code : '', '未送到資料庫（' + esc(msg) + '），仍未記錄到系統。連線後會自動送出。'); lastShown = ''; beep('warn'); }
     renderHist(); syncUi();
   }
   setInterval(pump, 6000);
@@ -214,6 +218,12 @@
     undone: ['warn', '已撤銷', 'ok'], mode: ['ok', '已切換', 'ok'], qty: ['ok', '已確認箱數', 'ok'], matched: ['ok', '已配對', 'ok'],
     busy: ['busy', '處理中'], wait: ['warn', '待確認'], declined: ['ok', '已到倉（不出倉）']
   };
+  if (!LISTS) {
+    VIEW.arrivedNoList = VIEW.arrived = ['ok', '已記錄', 'ok']; VIEW.dup = ['warn', '之前已掃描', 'warn']; VIEW.dispatched = VIEW.already = VIEW.declined = VIEW.asked = VIEW.arrived;
+    $('nav').children[1].textContent = '記錄'; $('tArr').nextElementSibling.textContent = '已記錄'; $('fDate').setAttribute('aria-label', '掃描日期');
+    document.body.classList.add('nolists'); $('stockList').closest('section').after($('excList').closest('section'), $('clearBtn'));
+  }
+  function stName(c) { return LISTS ? c.status : '已記錄'; }
   function applyCarton(a) { if (!a) return; var o = unpack(a); cartons.set(o.key, o); addKnown(o); }
   function onResult(it, r) {
     applyCarton(r.carton); (r.changed || []).forEach(applyCarton);
@@ -226,8 +236,10 @@
     var extra = [];
     if (r.kind === 'already') extra.push('出倉時間：' + esc(r.disAt) + (r.disBy ? '　' + esc(r.disBy) : ''));
     else if (r.kind === 'arrived' || r.kind === 'dispatched' || r.kind === 'arrivedNoList') extra.push([c && c.courier, c && c.customer, r.at && r.at.slice(11)].filter(Boolean).map(esc).join('　'));
-    else extra.push(esc(r.msg || ''));
-    if (r.group) extra.push('到倉 ' + r.group.arrived + (r.group.qty ? ' / ' + r.group.qty : '') + '　出倉 ' + r.group.dispatched);
+    else if (!LISTS && r.kind === 'dup' && c) extra.push('第一次掃描：' + esc(c.arrAt + '　' + c.arrBy));
+    else if (LISTS || r.kind !== 'undone') extra.push(esc(r.msg || ''));
+    if (r.group && !LISTS) extra.push('這個單號共記錄 ' + r.group.arrived + ' 箱');
+    else if (r.group) extra.push('到倉 ' + r.group.arrived + (r.group.qty ? ' / ' + r.group.qty : '') + '　出倉 ' + r.group.dispatched);
     lastShown = '';
     showResult(v[0], v[1], label, extra.join('<br>')); beep(v[2]);
     if (r.kind === 'confirm') askOut(it, r, label);
@@ -260,6 +272,7 @@
   var seen = {}, lastOkAt = 0, lastPriorityAt = 0, lastMsgKey = '', lastMsgAt = 0, lastShown = '', tgeModeUntil = 0, TGE_PREFIX = '906503000';
   // 等資料庫回覆時，先顯示手機已有的資料（只供參考，不是結果）
   function hint(it) {
+    if (!LISTS) return '';
     var k = canon(it.code), c = null; cartons.forEach(function (x) { if (canon(x.key) === k) c = x; });
     return c ? '名單資料：' + esc([c.status, c.customer].filter(Boolean).join('　')) : isListed(it.code) ? '在名單內' : '不在名單內';
   }
@@ -272,7 +285,7 @@
     if (now - was < gap) return;
     it.op = 'scan'; it.source = { camera: '相機', scanner: '掃描槍', manual: '手動' }[source] || source;
     var label = it.sscc ? it.code + '（箱碼尾 ' + it.sscc.slice(-6) + '）' : it.code;
-    if (enqueue(it, label)) { var h = histOf(it.id); if (h && h.kind === 'busy') { lastShown = it.id; showResult('busy', '處理中', label, hint(it)); beep('tick'); } else if (h && h.kind === 'wait') { showResult('warn', '待確認', label, '沒有網絡，未算到倉或出倉。連線後會自動送出。'); beep('warn'); } }
+    if (enqueue(it, label)) { var h = histOf(it.id); if (h && h.kind === 'busy') { lastShown = it.id; showResult('busy', '處理中', label, hint(it)); beep('tick'); } else if (h && h.kind === 'wait') { showResult('warn', '待確認', label, '沒有網絡，仍未記錄到系統。連線後會自動送出。'); beep('warn'); } }
   }
   function handleScan(raw, source) {
     var now = Date.now(), r = LabelRules.classify(raw), cam = source === 'camera';
@@ -343,33 +356,34 @@
   function tagOf(kind) { var v = VIEW[kind] || ['', '']; return '<span class="tag ' + v[0] + '">' + esc(v[1]) + '</span>'; }
   function renderHist() {
     $('list').innerHTML = hist.slice(0, 80).map(function (h) {
-      var act = h.kind === 'confirm' && h.item ? '<button class="btn small" data-out="' + esc(h.id) + '">出倉</button>'
+      var act = LISTS && h.kind === 'confirm' && h.item ? '<button class="btn small" data-out="' + esc(h.id) + '">出倉</button>'
         : !h.undone && h.op === 'scan' && /^(arrived|arrivedNoList|dispatched)$/.test(h.kind) ? '<button class="del" data-undo="' + esc(h.id) + '" aria-label="撤銷">×</button>' : '';
       return '<div class="item"><div><div class="code">' + esc(h.key && !/箱碼尾/.test(h.code) ? h.key : h.code) + '</div><div class="meta">' +
-        (h.undone ? '<span class="tag">已撤銷這次</span>' : h.kind === 'asked' ? '<span class="tag">已回覆</span>' : tagOf(h.kind)) + ' ' + esc((h.at || sydney(h.ts)).slice(5, 19)) + (h.op !== 'scan' && h.msg ? '<br>' + esc(h.msg) : '') + '</div></div>' + act + '</div>';
+        (h.undone ? '<span class="tag">已撤銷這次</span>' : LISTS && h.kind === 'asked' ? '<span class="tag">已回覆</span>' : tagOf(h.kind)) + ' ' + esc((h.at || sydney(h.ts)).slice(5, 19)) + (LISTS && h.op !== 'scan' && h.msg ? '<br>' + esc(h.msg) : '') + '</div></div>' + act + '</div>';
     }).join('') || '<div class="empty">未有掃描</div>';
   }
   $('list').addEventListener('click', function (e) {
     var o = e.target.closest('[data-out]'), u = e.target.closest('[data-undo]'), h;
     if (o && (h = histOf(o.dataset.out)) && h.item) confirmBox('確定出倉？', h.code, function () { confirmOut(h.id, h.item); });
-    if (u && (h = histOf(u.dataset.undo))) confirmBox('撤銷這次掃描？', (h.key || h.code) + '：' + (h.kind === 'dispatched' ? '由「已出倉」改回「已到倉」' : '撤銷到倉') + '。箱的資料會保留。', function () {
+    if (u && (h = histOf(u.dataset.undo))) confirmBox('撤銷這次掃描？', (h.key || h.code) + (LISTS ? '：' + (h.kind === 'dispatched' ? '由「已出倉」改回「已到倉」' : '撤銷到倉') + '。箱的資料會保留。' : ' 會由記錄中移除。'), function () {
       enqueue({ op: 'undo', cartonKey: h.key, ref: h.id, group: (cartons.get(h.key) || {}).group || '' }, h.key);
     });
   });
   function renderTotals() {
     var t = db.totals || {}, f = function (x) { return x == null ? '–' : x; };
-    $('tExp').textContent = f(t.expected); $('tArr').textContent = f(t.arrived); $('tDis').textContent = f(t.dispatched); $('tBad').textContent = (db.exceptions || []).length;
-    $('tNo').textContent = t.nolist ? '已到倉之中，' + t.nolist + ' 箱未有名單' : '';
+    $('tExp').textContent = f(t.expected); $('tArr').textContent = LISTS || t.arrived == null ? f(t.arrived) : t.arrived + t.dispatched; $('tDis').textContent = f(t.dispatched); $('tBad').textContent = (db.exceptions || []).length;
+    $('tNo').textContent = LISTS && t.nolist ? '已到倉之中，' + t.nolist + ' 箱未有名單' : '';
     $('batchChip').textContent = (settings.operator || '未填人員') + ' · ' + settings.batch;
   }
 
   // ---------- 畫面：庫存 ----------
   var quick = '', view = 'scan';
   function isIn(c) { return c.status === ST.ARR || c.status === ST.ARRN; }
-  function stTag(c) { return '<span class="tag ' + (c.status === ST.ARR ? 'ok' : c.status === ST.ARRN ? 'nolist' : c.status === ST.DIS ? 'out' : '') + '">' + esc(c.status) + '</span>' + (c.status === ST.DIS && c.listed !== '有名單' ? ' <span class="tag nolist">未有名單</span>' : ''); }
+  function stTag(c) { return '<span class="tag ' + (!LISTS || c.status === ST.ARR ? 'ok' : c.status === ST.ARRN ? 'nolist' : c.status === ST.DIS ? 'out' : '') + '">' + esc(stName(c)) + '</span>' + (LISTS && c.status === ST.DIS && c.listed !== '有名單' ? ' <span class="tag nolist">未有名單</span>' : ''); }
   function filtered() {
     var q = $('fText').value.toUpperCase().replace(/\s+/g, ''), cu = $('fCust').value, d = $('fDate').value, o = [];
     cartons.forEach(function (c) {
+      if (!LISTS && (c.status === ST.EXP || c.status === ST.VOID)) return;
       if (quick === 'exp' ? c.status !== ST.EXP : quick === 'in' ? !isIn(c) : quick === 'nolist' ? c.listed === '有名單' || c.status === ST.VOID : quick === 'out' ? c.status !== ST.DIS : false) return;
       if (q && [c.key, c.tracking, c.alias, c.sscc].join('|').toUpperCase().indexOf(q) < 0) return;
       if (cu && c.customer !== cu) return;
@@ -380,7 +394,7 @@
   }
   function cartonHtml(c) {
     return '<div class="item"><div><div class="code">' + esc(c.sscc && c.sscc === c.key ? c.tracking + '（' + c.key + '）' : c.key) + '</div><div class="meta">' + stTag(c) + ' ' + esc([c.courier, c.customer, c.piece && '件 ' + c.piece].filter(Boolean).join(' · ')) +
-      (c.arrAt ? '<br>到倉 ' + esc(c.arrAt + ' ' + c.arrBy) : '') + (c.disAt ? '<br>出倉 ' + esc(c.disAt + ' ' + c.disBy) : '') + (c.alias && canon(c.alias) !== canon(c.key) ? '<br>標籤號碼 ' + esc(c.alias) : '') + (c.remark ? '<br>' + esc(c.remark) : '') + '</div></div></div>';
+      (c.arrAt ? '<br>' + (LISTS ? '到倉 ' : '') + esc(c.arrAt + ' ' + c.arrBy) : '') + (c.disAt ? '<br>出倉 ' + esc(c.disAt + ' ' + c.disBy) : '') + (c.alias && canon(c.alias) !== canon(c.key) ? '<br>標籤號碼 ' + esc(c.alias) : '') + (c.remark ? '<br>' + esc(c.remark) : '') + '</div></div></div>';
   }
   function renderStock() {
     [].forEach.call($('quick').children, function (b) { b.classList.toggle('on', b.dataset.q === quick); });
@@ -390,7 +404,7 @@
     $('stockInfo').textContent = '共 ' + list.length + ' 箱' + (list.length > 200 ? '，顯示首 200 箱' : '');
     $('stockList').innerHTML = list.slice(0, 200).map(cartonHtml).join('') || '<div class="empty">沒有符合的箱</div>';
     var gs = db.groups.filter(function (g) { return g.state === '已確認' && g.dispatched < g.qty && (!q || g.code.indexOf(q) >= 0); });
-    $('groupCard').hidden = !gs.length;
+    $('groupCard').hidden = !LISTS || !gs.length;
     $('groupList').innerHTML = gs.slice(0, 50).map(function (g) {
       return '<div class="item"><div><div class="code">' + esc(g.code) + '</div><div class="meta">' + esc([g.courier, g.customer].filter(Boolean).join(' · ')) + '<br>預計 ' + g.qty + '　已到 ' + g.arrived + '　已出 ' + g.dispatched + '　未到 ' + g.missing + '<br>現在掃描 = <b>' + esc(g.missing || g.mode === '出倉' ? g.mode : '出倉') + '</b></div></div>' +
         (g.missing && g.mode !== '出倉' && g.inStock ? '<button class="btn small primary" data-mode="出倉" data-g="' + esc(g.code) + '">開始出倉</button>' : g.missing && g.mode === '出倉' ? '<button class="btn small" data-mode="到倉" data-g="' + esc(g.code) + '">切換回到倉</button>' : '') + '</div>';
@@ -424,7 +438,7 @@
   function renderFollow() {
     var ask = db.groups.filter(function (g) { return g.state === '待確認箱數'; }), late = lateOnes();
     $('followDot').hidden = !(ask.length + late.length); $('followDot').textContent = ask.length + late.length;
-    if (view !== 'follow') return;
+    if (view !== 'follow' && (LISTS || view !== 'stock')) return;
     $('qtyCard').hidden = !ask.length;
     if (!$('qtyList').contains(document.activeElement)) $('qtyList').innerHTML = ask.map(function (g) {
       return '<div class="item"><div><div class="code">' + esc(g.code) + '</div><div class="meta">名單寫 ' + g.qty + ' 箱，已掃到倉 ' + g.arrived + ' 箱' + (g.arrived > g.qty ? '<br><b>已到多過名單</b>' : '') + '</div><input class="qtyIn" inputmode="numeric" value="' + Math.max(g.qty, g.arrived) + '" aria-label="總箱數"></div><button class="btn small primary" data-g="' + esc(g.code) + '">確認箱數</button></div>';
@@ -503,7 +517,7 @@
     d.returnValue = ''; d.showModal();
   }
   $('settingsBtn').onclick = $('batchChip').onclick = openSettings;
-  $('testSoundBtn').onclick = function () { ['ok', 'out', 'nolist', 'warn', 'bad'].forEach(function (k, i) { setTimeout(function () { beep(k); }, i * 1100); }); };
+  $('testSoundBtn').onclick = function () { (LISTS ? ['ok', 'out', 'nolist', 'warn', 'bad'] : ['ok', 'warn', 'bad']).forEach(function (k, i) { setTimeout(function () { beep(k); }, i * 1100); }); };
   $('manualBtn').onclick = function () { openManual(''); };
   function openManual(prefill) {
     $('manualInput').value = prefill || ''; $('manualDetect').textContent = prefill ? '請輸入標籤上 CONNOTE # 的餘下數字' : '';
@@ -513,7 +527,7 @@
   }
   $('manualInput').addEventListener('input', function () {
     var v = this.value.trim().toUpperCase(), r = LabelRules.classify(v), ok = r.ok || isListed(v), ml = LabelRules.mainLabel(v);
-    $('manualDetect').style.color = ok || ml ? 'var(--ok)' : 'var(--bad)'; $('manualDetect').textContent = !v ? '' : r.ok ? '✓ ' + r.company : ok ? '✓ 在名單內' : ml ? '✓ ' + ml.company : '✗ ' + r.hint;
+    $('manualDetect').style.color = ok || ml ? 'var(--ok)' : 'var(--bad)'; $('manualDetect').textContent = !v ? '' : r.ok ? '✓ ' + r.company : ok ? '✓ 可以記錄' : ml ? '✓ ' + ml.company : '✗ ' + r.hint;
   });
   $('clearBtn').onclick = function () {
     if (navigator.onLine === false) { toast('沒有網絡，未能更新'); return; }
@@ -529,12 +543,14 @@
   async function exportExcel(list) {
     if (!window.ExcelJS) throw new Error('Excel 元件未載入，請重新開啟 App');
     var head = ['箱鍵', '單號', '件號', '物流公司', '客戶', '狀態', '到倉時間', '到倉人員', '出倉時間', '出倉人員', '名單', '來源檔案', '備註'];
-    var rows = list.map(function (c) { return [c.key, c.tracking, c.piece, c.courier, c.customer, c.status, c.arrAt, c.arrBy, c.disAt, c.disBy, c.listed, c.source, c.remark]; });
-    var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('庫存', { views: [{ state: 'frozen', ySplit: 1 }] });
-    ws.columns = head.map(function (h, i) { return { header: h, width: [28, 26, 8, 20, 18, 20, 20, 12, 20, 12, 10, 24, 24][i], style: { numFmt: '@' } }; });
+    var rows = list.map(function (c) { return [c.key, c.tracking, c.piece, c.courier, c.customer, stName(c), c.arrAt, c.arrBy, c.disAt, c.disBy, c.listed, c.source, c.remark]; });
+    var keep = LISTS ? null : [0, 1, 2, 3, 4, 6, 7, 12], name = LISTS ? '庫存' : '掃描記錄', wid = [28, 26, 8, 20, 18, 20, 20, 12, 20, 12, 10, 24, 24];
+    if (keep) { var cut = function (r) { return keep.map(function (i) { return r[i]; }); }; head[6] = '掃描時間'; head[7] = '掃描人員'; head = cut(head); wid = cut(wid); rows = rows.map(cut); }
+    var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+    ws.columns = head.map(function (h, i) { return { header: h, width: wid[i], style: { numFmt: '@' } }; });
     ws.getRow(1).eachCell(function (c) { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F2937' } }; });
-    rows.forEach(function (r) { ws.addRow(r); }); ws.autoFilter = { from: 'A1', to: 'M' + (rows.length + 1) };
-    var buf = await wb.xlsx.writeBuffer(), n = sydney(Date.now()), fname = '庫存_' + n.slice(0, 10) + '_time-' + n.slice(11, 13) + n.slice(14, 16) + '.xlsx';
+    rows.forEach(function (r) { ws.addRow(r); }); ws.autoFilter = { from: 'A1', to: 'ABCDEFGHIJKLM'[head.length - 1] + (rows.length + 1) };
+    var buf = await wb.xlsx.writeBuffer(), n = sydney(Date.now()), fname = name + '_' + n.slice(0, 10) + '_time-' + n.slice(11, 13) + n.slice(14, 16) + '.xlsx';
     var blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), file; try { file = new File([blob], fname, { type: blob.type }); } catch (e) { file = null; }
     showSaveDlg(blob, file, fname, head, rows);
   }
